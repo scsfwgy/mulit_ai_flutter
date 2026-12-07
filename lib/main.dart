@@ -21,7 +21,7 @@ import 'package:umeng_apm_sdk/umeng_apm_sdk.dart';
 import 'package:mulit_ai_flutter/core/umeng_diagnostics.dart';
 import 'package:mulit_ai_flutter/settings/diagnostics_startup.dart';
 
-bool _compressionLicenseRegistered = false;
+bool _assetLicensesRegistered = false;
 
 Future<void> main() async {
   if (UmengDiagnostics.buildEnabled) {
@@ -31,8 +31,8 @@ Future<void> main() async {
   }
   // 语言偏好会马上读 SQLite。Windows 与 Linux 必须先换成 ffi 工厂。
   await configureDesktopSqlite();
-  if (!_compressionLicenseRegistered) {
-    _compressionLicenseRegistered = true;
+  if (!_assetLicensesRegistered) {
+    _assetLicensesRegistered = true;
     LicenseRegistry.addLicense(() async* {
       yield LicenseEntryWithLineBreaks([
         'Luban',
@@ -40,6 +40,20 @@ Future<void> main() async {
       yield LicenseEntryWithLineBreaks([
         'Noto Sans SC',
       ], await rootBundle.loadString('assets/fonts/OFL-NotoSansSC.txt'));
+      if (supportsSenseVoice) {
+        yield LicenseEntryWithLineBreaks([
+          'Silero VAD',
+        ], await rootBundle.loadString('assets/licenses/silero-vad.txt'));
+        yield LicenseEntryWithLineBreaks([
+          'SenseVoiceSmall',
+        ], await rootBundle.loadString('assets/licenses/sensevoice-small.txt'));
+        yield LicenseEntryWithLineBreaks([
+          'sherpa-onnx',
+        ], await rootBundle.loadString('assets/licenses/sherpa-onnx.txt'));
+        yield LicenseEntryWithLineBreaks([
+          'ONNX Runtime',
+        ], await rootBundle.loadString('assets/licenses/onnxruntime.txt'));
+      }
     });
   }
   assert(() {

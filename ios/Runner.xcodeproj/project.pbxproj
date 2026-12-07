@@ -19,6 +19,8 @@
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		AA1100000000000000000011 /* AILinkWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000001 /* AILinkWatchApp.swift */; };
 		AA1100000000000000000012 /* WatchChatSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000002 /* WatchChatSession.swift */; };
+		AB7600000000000000000012 /* QuickRecordingPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7600000000000000000002 /* QuickRecordingPacket.swift */; };
+		AB7600000000000000000011 /* WatchQuickRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7600000000000000000001 /* WatchQuickRecording.swift */; };
 		AA1100000000000000000013 /* WatchContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000003 /* WatchContentView.swift */; };
 		AA1100000000000000000014 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000004 /* Assets.xcassets */; };
 		AA1100000000000000000015 /* AILinkWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000005 /* AILinkWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -45,11 +47,15 @@
 		AA8800000000000000000011 /* WatchComplicationSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA8800000000000000000001 /* WatchComplicationSnapshot.swift */; };
 		AA8800000000000000000012 /* WatchComplicationSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA8800000000000000000001 /* WatchComplicationSnapshot.swift */; };
 		AA9900000000000000000011 /* SystemVoiceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9900000000000000000001 /* SystemVoiceBridge.swift */; };
+		AA9900000000000000000012 /* SenseVoiceRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9900000000000000000002 /* SenseVoiceRecognizer.swift */; };
+		AB7600000000000000000014 /* QuickRecordingInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7600000000000000000003 /* QuickRecordingInbox.swift */; };
+		AB7600000000000000000013 /* QuickRecordingPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7600000000000000000002 /* QuickRecordingPacket.swift */; };
 		B4FFCDB408224031F7F47CB2 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 92ACD7A3D255025D6A7CDEA1 /* Pods_Runner.framework */; };
 		BD2AA4678FFFE9163722C9ED /* ShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FF65E4073165DF204597DCF /* ShareInbox.swift */; };
 		C6420A803D7AD1C9A6B7FBA9 /* AILinkShare.appex in Embed Share Extension */ = {isa = PBXBuildFile; fileRef = 29354B401FEEAFB220A33C46 /* AILinkShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D8E11D20659CF45719B494BA /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9615A4EFB0D26D4CFE98AF34 /* Foundation.framework */; };
 		E0B42F1F9202DA9870E86C16 /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 52950754D0803261C49D1CD0 /* Pods_RunnerTests.framework */; };
+		AB7600000000000000000015 /* silero_vad.onnx in Resources */ = {isa = PBXBuildFile; fileRef = AB7600000000000000000004 /* silero_vad.onnx */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -159,6 +165,8 @@
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA1100000000000000000001 /* AILinkWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILinkWatchApp.swift; sourceTree = "<group>"; };
 		AA1100000000000000000002 /* WatchChatSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchChatSession.swift; sourceTree = "<group>"; };
+		AB7600000000000000000002 /* QuickRecordingPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AILinkWatchShared/QuickRecordingPacket.swift; sourceTree = "SOURCE_ROOT"; };
+		AB7600000000000000000001 /* WatchQuickRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchQuickRecording.swift; sourceTree = "<group>"; };
 		AA1100000000000000000003 /* WatchContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchContentView.swift; sourceTree = "<group>"; };
 		AA1100000000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA1100000000000000000005 /* AILinkWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AILinkWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -182,9 +190,12 @@
 		AA8800000000000000000001 /* WatchComplicationSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchComplicationSnapshot.swift; sourceTree = "<group>"; };
 		AA8800000000000000000002 /* WatchComplication.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WatchComplication.entitlements; sourceTree = "<group>"; };
 		AA9900000000000000000001 /* SystemVoiceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemVoiceBridge.swift; sourceTree = "<group>"; };
+		AA9900000000000000000002 /* SenseVoiceRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SenseVoiceRecognizer.swift; sourceTree = "<group>"; };
+		AB7600000000000000000003 /* QuickRecordingInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecordingInbox.swift; sourceTree = "<group>"; };
 		D21DFD0D9661FFEAA4DF27E8 /* Pods-Runner.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.profile.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"; sourceTree = "<group>"; };
 		D5811BF178331D8F5BDA7D68 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		E48C05EDCF2E958D6DD74CF4 /* Pods-RunnerTests.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.profile.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.profile.xcconfig"; sourceTree = "<group>"; };
+		AB7600000000000000000004 /* silero_vad.onnx */ = {isa = PBXFileReference; lastKnownFileType = file; path = RecordingModels/silero_vad.onnx; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -344,6 +355,9 @@
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				AA9900000000000000000001 /* SystemVoiceBridge.swift */,
+				AA9900000000000000000002 /* SenseVoiceRecognizer.swift */,
+				AB7600000000000000000004 /* silero_vad.onnx */,
+				AB7600000000000000000003 /* QuickRecordingInbox.swift */,
 				AA6600000000000000000001 /* ApplePurchaseStore.swift */,
 				AA7700000000000000000001 /* PrivacyInfo.xcprivacy */,
 				AA7700000000000000000002 /* AppleStorefrontBridge.swift */,
@@ -363,6 +377,8 @@
 				AA3300000000000000000002 /* WatchNetworkClient.swift */,
 				AA3300000000000000000003 /* WatchPhoneRelay.swift */,
 				AA1100000000000000000002 /* WatchChatSession.swift */,
+				AB7600000000000000000002 /* QuickRecordingPacket.swift */,
+				AB7600000000000000000001 /* WatchQuickRecording.swift */,
 				AA1100000000000000000003 /* WatchContentView.swift */,
 				AA5500000000000000000002 /* WatchMarkdownView.swift */,
 				AA5500000000000000000001 /* WatchMarkdownDocument.swift */,
@@ -444,6 +460,7 @@
 				2CACBFF45F2E2DB6004CEECC /* Embed Share Extension */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 				7C3E9942DDA56118F8AA681E /* [CP] Embed Pods Frameworks */,
+				E58BD2E2896E98C945722524 /* [CP] Copy Pods Resources */,
 			);
 			buildRules = (
 			);
@@ -568,6 +585,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
+				AB7600000000000000000015 /* silero_vad.onnx in Resources */,
 				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
@@ -687,6 +705,23 @@
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
+		E58BD2E2896E98C945722524 /* [CP] Copy Pods Resources */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-resources-${CONFIGURATION}-input-files.xcfilelist",
+			);
+			name = "[CP] Copy Pods Resources";
+			outputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-resources-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-resources.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -704,6 +739,9 @@
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				AA9900000000000000000011 /* SystemVoiceBridge.swift in Sources */,
+				AA9900000000000000000012 /* SenseVoiceRecognizer.swift in Sources */,
+				AB7600000000000000000014 /* QuickRecordingInbox.swift in Sources */,
+				AB7600000000000000000013 /* QuickRecordingPacket.swift in Sources */,
 				AA6600000000000000000011 /* ApplePurchaseStore.swift in Sources */,
 				AA7700000000000000000013 /* AppleStorefrontBridge.swift in Sources */,
 				AA6600000000000000000013 /* ApplePurchaseBridge.swift in Sources */,
@@ -724,6 +762,8 @@
 				AA3300000000000000000012 /* WatchNetworkClient.swift in Sources */,
 				AA3300000000000000000013 /* WatchPhoneRelay.swift in Sources */,
 				AA1100000000000000000012 /* WatchChatSession.swift in Sources */,
+				AB7600000000000000000012 /* QuickRecordingPacket.swift in Sources */,
+				AB7600000000000000000011 /* WatchQuickRecording.swift in Sources */,
 				AA1100000000000000000013 /* WatchContentView.swift in Sources */,
 				AA5500000000000000000012 /* WatchMarkdownView.swift in Sources */,
 				AA5500000000000000000011 /* WatchMarkdownDocument.swift in Sources */,
@@ -1161,7 +1201,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AILinkWatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "AI Link Debug";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于录制语音并发送给你选择的云端语音识别服务";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于随手录音并在 iPhone 本地转写，或用于你选择的聊天语音识别服务";
 				INFOPLIST_KEY_WKApplication = YES;
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.maxhall.ailink.debug;
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = YES;
@@ -1191,7 +1231,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AILinkWatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "AI Link";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于录制语音并发送给你选择的云端语音识别服务";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于随手录音并在 iPhone 本地转写，或用于你选择的聊天语音识别服务";
 				INFOPLIST_KEY_WKApplication = YES;
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.maxhall.ailink;
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = YES;
@@ -1220,7 +1260,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AILinkWatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "AI Link Debug";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于录制语音并发送给你选择的云端语音识别服务";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于随手录音并在 iPhone 本地转写，或用于你选择的聊天语音识别服务";
 				INFOPLIST_KEY_WKApplication = YES;
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.maxhall.ailink.debug;
 				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = YES;
@@ -1412,9 +1452,6 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
-
-/* Begin XCLocalSwiftPackageReference section */
-/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
 		AA4400000000000000000001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {

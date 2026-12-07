@@ -92,8 +92,7 @@ struct ChatComplicationContentView: View {
   }
 }
 
-@main
-struct AILinkWatchWidgets: Widget {
+struct AILinkChatWidget: Widget {
   var body: some WidgetConfiguration {
     StaticConfiguration(kind: WatchChatShortcut.kind, provider: ChatLauncherProvider()) { entry in
       ChatLauncherView(snapshot: entry.snapshot)
@@ -104,14 +103,85 @@ struct AILinkWatchWidgets: Widget {
   }
 }
 
+private struct RecordingLauncherEntry: TimelineEntry {
+  let date: Date
+  let snapshot: WatchRecordingShortcut.Snapshot
+}
+
+private struct RecordingLauncherProvider: TimelineProvider {
+  func placeholder(in context: Context) -> RecordingLauncherEntry {
+    RecordingLauncherEntry(date: .now, snapshot: .init(id: nil, recording: false, chinese: true))
+  }
+
+  func getSnapshot(in context: Context, completion: @escaping (RecordingLauncherEntry) -> Void) {
+    completion(entry)
+  }
+
+  func getTimeline(in context: Context, completion: @escaping (Timeline<RecordingLauncherEntry>) -> Void) {
+    completion(Timeline(entries: [entry], policy: .never))
+  }
+
+  private var entry: RecordingLauncherEntry {
+    let snapshot = WatchComplicationStore()
+      .load(WatchRecordingShortcut.Snapshot.self, account: WatchRecordingShortcut.account)
+      ?? .init(id: nil, recording: false, chinese: true)
+    return RecordingLauncherEntry(date: .now, snapshot: snapshot)
+  }
+}
+
+private struct RecordingLauncherView: View {
+  @Environment(\.widgetFamily) private var family
+  let snapshot: WatchRecordingShortcut.Snapshot
+
+  var body: some View {
+    let title = snapshot.id == nil
+      ? (snapshot.chinese ? "开始录音" : "Start recording")
+      : (snapshot.chinese ? "结束录音" : "Finish recording")
+    let symbol = snapshot.id == nil ? "record.circle" : "stop.circle.fill"
+    Group {
+      if family == .accessoryCircular {
+        ZStack {
+          AccessoryWidgetBackground()
+          Image(systemName: symbol).font(.title3).widgetAccentable()
+        }
+      } else {
+        Label(title, systemImage: symbol)
+          .lineLimit(1).minimumScaleFactor(0.7)
+      }
+    }
+    .widgetURL(WatchRecordingShortcut.url(snapshot))
+    .containerBackground(.fill.tertiary, for: .widget)
+    .accessibilityLabel(title)
+  }
+}
+
+private struct AILinkRecordingWidget: Widget {
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: WatchRecordingShortcut.kind, provider: RecordingLauncherProvider()) { entry in
+      RecordingLauncherView(snapshot: entry.snapshot)
+    }
+    .configurationDisplayName("随手录音")
+    .description("打开 AI Link 随手录音，开始或结束当前录音。")
+    .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
+  }
+}
+
+@main
+struct AILinkWatchWidgets: WidgetBundle {
+  var body: some Widget {
+    AILinkChatWidget()
+    AILinkRecordingWidget()
+  }
+}
+
 #Preview(as: .accessoryCircular) {
-  AILinkWatchWidgets()
+  AILinkChatWidget()
 } timeline: {
   ChatLauncherEntry(date: .now, snapshot: .empty)
 }
 
 #Preview(as: .accessoryRectangular) {
-  AILinkWatchWidgets()
+  AILinkChatWidget()
 } timeline: {
   ChatLauncherEntry(date: .now, snapshot: WatchComplicationSnapshot(state: .replying,
     preview: "先完成最重要的一件事，再给自己留一点休息时间。", language: "zh", updatedAt: .now))

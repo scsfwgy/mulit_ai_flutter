@@ -77,6 +77,7 @@ import UMAPM
     ApplePurchaseBridge.shared.attach(messenger: engineBridge.applicationRegistrar.messenger())
     AppleStorefrontBridge.shared.attach(messenger: engineBridge.applicationRegistrar.messenger())
     SystemVoiceBridge.shared.attach(messenger: engineBridge.applicationRegistrar.messenger())
+    QuickRecordingInbox.shared.attach(engineBridge.applicationRegistrar.messenger())
     AppleWatchBridge.shared.attachCompanionChannel(
       messenger: engineBridge.applicationRegistrar.messenger()
     )

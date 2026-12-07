@@ -15,6 +15,9 @@ bool get supportsApplePurchases =>
 bool get supportsSystemVoice =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
+bool get supportsSenseVoice =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
 bool get supportsWatchCompanion =>
     !kIsWeb &&
     const [

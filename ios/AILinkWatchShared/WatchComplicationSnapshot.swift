@@ -107,27 +107,36 @@ struct WatchComplicationSnapshot: Codable, Equatable {
 }
 
 struct WatchComplicationStore {
-  private var query: [String: Any]? {
+  private func query(account: String) -> [String: Any]? {
     guard let group = Bundle.main.object(forInfoDictionaryKey: "AILinkWidgetKeychainGroup") as? String,
           !group.isEmpty, !group.contains("$(") else { return nil }
     return [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "ai_link_widget_snapshot_v1",
-            kSecAttrAccount as String: "latest", kSecAttrAccessGroup as String: group,
+            kSecAttrAccount as String: account, kSecAttrAccessGroup as String: group,
             kSecAttrSynchronizable as String: false]
   }
 
   func load() -> WatchComplicationSnapshot? {
-    guard var query else { return nil }
+    load(WatchComplicationSnapshot.self, account: "latest")
+  }
+
+  func load<T: Decodable>(_ type: T.Type, account: String) -> T? {
+    guard var query = query(account: account) else { return nil }
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var result: CFTypeRef?
     guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
           let data = result as? Data, data.count < 8192 else { return nil }
-    return try? JSONDecoder().decode(WatchComplicationSnapshot.self, from: data)
+    return try? JSONDecoder().decode(type, from: data)
   }
 
   @discardableResult func save(_ snapshot: WatchComplicationSnapshot) -> Bool {
-    guard let query, let data = try? JSONEncoder().encode(snapshot), data.count < 8192 else { return false }
+    save(snapshot, account: "latest")
+  }
+
+  @discardableResult func save<T: Encodable>(_ snapshot: T, account: String) -> Bool {
+    guard let query = query(account: account),
+          let data = try? JSONEncoder().encode(snapshot), data.count < 8192 else { return false }
     let attributes: [String: Any] = [kSecValueData as String: data,
       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
     let result = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)

@@ -169,6 +169,19 @@ xcrun swiftc -swift-version 5 -parse-as-library \
 - 验证：216 项 Flutter 测试（含默认值、旧选择、Android 隔离、配置快照、原生桥接错误与 iOS 选择页），原生 Watch 协议与 Markdown 测试；iOS/watchOS Debug 配对模拟器构建及启动通过。独立新安装模拟器的四项设置已核对为系统识别、系统朗读、手机自动朗读关闭、Watch 自动朗读关闭。最终静态分析无问题，Android Debug APK 构建通过；官网本地隐私源码三语更新的 91 项测试通过，尚未发布线上。
 - 真机未验收：中文/英文识别质量、设备音色、扬声器/耳机、权限拒绝与恢复、真实模型请求、锁屏/后台、配对与断连。模拟器启动与编译不代替这些证据。
 
-### 分享扩展与本机签名（2026-10-26）
+## iPhone 本地转写（SenseVoiceSmall）
+
+- 在「语音服务 → 语音识别服务」选择「SenseVoiceSmall（离线）」。iPhone 支持普通话、粤语、英语、日语和韩语自动识别，沿用长按松手发送或向右上滑转文字后确认。音频以 16 kHz 单声道 PCM 在进程内交给模型，转写无需网络或语音服务密钥。发送文字消息仍使用所选聊天模型。
+- iPhone 的离线转写选择独立于手表的识别来源。旧版设置和苹果系统语音默认值保留。离线转写失败时提示重试或手动切换服务。
+- CocoaPods 首次构建下载并校验 SherpaOnnxC 和阿里巴巴集团的 SenseVoiceSmall INT8。约 239 MB 的模型权重随 iPhone 安装包提供。模型来源见 [FunAudioLLM/SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)，量化权重由 [sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/sense-voice/) 提供。
+
+## Apple Watch 随手录音
+
+- Apple Watch 的 AI Link 聊天页底部可以点按开始、暂停和继续随手录音。暂停后点对勾结束。同一条录音的多个片段共用一个时间轴。手表捕获时维持一个音频输入，约每 25 秒封存一个 AAC 片段。聊天录音与随手录音轮流使用手表麦克风。
+- 手表将片段和录制状态各自加入 WatchConnectivity 队列。iPhone 校验文件后落盘，手表收到确认后才释放本地副本。断连后已封存的片段留在手表。来电或音频会话中断会标记为可继续；进程被终止时，已封存的片段可恢复。
+- iPhone 会话侧栏的「随手录音」可回听、看分段时间和文字。页面前台依序用内置 SenseVoiceSmall 转写，离开后已完成的片段可继续查看。用户点选总结范围后，所选片段的文字交给聊天模型，结果随录音保存。删除录音时保留删除标记，拒绝乱序抵达的同一条录音。
+- 真机验收包括 Apple Watch 放下手腕、离开手机、抬腕暂停及继续、重连补传，iPhone 断网转写、联网总结，以及双方原有聊天。系统中断和强制结束时，未封存的片段可能无法恢复。
+
+## 分享扩展与本机签名（2026-10-26）
 
 分享功能需要 Runner 与 AILinkShare 各自的 App ID 都关联对应 App Group，并使用含该权限的显式描述文件；通配 Profile 不可用。Xcode 未登录账号的机器可使用可选的 `localConfig/ios-signing.local.xcconfig` 指定本机开发 Profile，模板见 `scripts/ios-signing.local.xcconfig.example`，配置与验证记录见 `doc/INCOMING_SHARES.md`。安装脚本尊重项目签名方式，只覆盖团队；主应用、手表、Widget 和分享扩展应属于同一团队。

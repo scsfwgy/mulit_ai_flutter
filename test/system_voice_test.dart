@@ -118,6 +118,39 @@ void main() {
     );
   });
 
+  test('SenseVoice selection applies only to phone transcription', () async {
+    final store = _Store();
+    await initializeSystemVoiceDefaults(store);
+    store.values[phoneLocalAsrSetting] = '1';
+    expect(await selectedPhoneAsrId(store), senseVoiceId);
+    expect(await selectedVoiceId(store, 'voice_tts_id'), systemVoiceId);
+    expect(
+      (await WatchChatProcessor(store: store).configuration())['systemAsr'],
+      true,
+    );
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    store.values['voice_asr_id'] = cloud.id;
+    expect(await selectedPhoneAsrId(store), cloud.id);
+  });
+
+  test('SenseVoice sends only PCM to the native recognizer and validates text', () async {
+    final audio = Uint8List.fromList([1, 2]);
+    final calls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemVoice.channel, (call) async {
+          calls.add(call.method);
+          expect(call.arguments, {'audio': audio});
+          return calls.length == 1 ? '  hello\u0000  ' : '';
+        });
+    expect(await SystemVoice.transcribeWithSenseVoice(audio), 'hello');
+    await expectLater(
+      SystemVoice.transcribeWithSenseVoice(audio),
+      throwsA(isA<VoiceException>()),
+    );
+    expect(calls, ['transcribeWithSenseVoice', 'transcribeWithSenseVoice']);
+  });
+
   test('native system transcription validates returned text and passes audio without credentials', () async {
     final calls = <MethodCall>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -197,6 +230,7 @@ void main() {
       await tester.tap(find.text(T('i18n.transcription_service')));
       await tester.pumpAndSettle();
       expect(find.text(T('i18n.apple_system_voice')), findsNWidgets(3));
+      expect(find.text(T('i18n.sensevoice_local')), findsOneWidget);
       expect(find.text(T('i18n.none')), findsOneWidget);
       await tester.tap(find.text(T('i18n.cancel')));
       await tester.pumpAndSettle();

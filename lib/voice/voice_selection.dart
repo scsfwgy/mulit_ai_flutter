@@ -2,6 +2,7 @@ import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 
 const systemVoiceId = 'apple-system';
+const senseVoiceId = 'sensevoice-small';
 const systemSpeechVoiceSetting = 'system_tts_voice_id';
 
 String? resolveVoiceSelection(
@@ -24,6 +25,13 @@ Future<String?> selectedVoiceId(ChatStore store, String key) async =>
 
 Future<bool> usesSystemVoice(ChatStore store, String key) async =>
     supportsSystemVoice && await selectedVoiceId(store, key) == systemVoiceId;
+
+Future<String?> selectedPhoneAsrId(ChatStore store) async {
+  if (supportsSenseVoice && await store.setting(phoneLocalAsrSetting) == '1') {
+    return senseVoiceId;
+  }
+  return selectedVoiceId(store, 'voice_asr_id');
+}
 
 Future<void> initializeSystemVoiceDefaults(ChatStore store) async {
   if (!supportsSystemVoice || (await store.voiceProviders()).isNotEmpty) return;

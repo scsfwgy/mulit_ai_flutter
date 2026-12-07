@@ -34,13 +34,14 @@ class PcmVoiceRecording {
   bool _failed = false;
 
   /// Call after recorder.stop(); the stream's final frames must arrive first.
-  Future<Uint8List> finish() async {
+  Future<Uint8List> finish({bool asWav = true}) async {
     try {
       await _done.future.timeout(const Duration(seconds: 3));
       if (_failed) {
         throw VoiceException(T('i18n.audio_capture_failed_try_again'));
       }
-      return pcm16VoiceWav(_pcm.takeBytes());
+      final samples = _pcm.takeBytes();
+      return asWav ? pcm16VoiceWav(samples) : samples;
     } on TimeoutException {
       throw VoiceException(T('i18n.recording_did_not_finish_try'));
     } finally {

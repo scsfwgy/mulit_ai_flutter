@@ -1,0 +1,438 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mulit_ai_flutter/core/data.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_settings.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
+import 'package:mulit_ai_flutter/recording/quick_recordings_screen.dart';
+import 'package:mulit_ai_flutter/voice/voice_client.dart';
+
+const _id = '7BD5B0EB-587A-4485-B4BD-87D971B0F915';
+const _start = 1796690000000;
+
+class _FakeChatStore extends Fake implements ChatStore {
+  final values = <String, String>{};
+  final providerList = <ProviderConfig>[];
+  final voiceList = <VoiceProviderConfig>[];
+  final voiceKeys = <String, String?>{};
+  final providerKeys = <int, String?>{};
+  ChatSelection? chatSelection;
+
+  @override
+  Future<String?> setting(String key) async => values[key];
+
+  @override
+  Future<void> saveSetting(String key, String value) async {
+    values[key] = value;
+  }
+
+  @override
+  Future<void> deleteSetting(String key) async {
+    values.remove(key);
+  }
+
+  @override
+  Future<List<ProviderConfig>> providers() async => providerList;
+
+  @override
+  Future<ChatSelection?> lastChatSelection() async => chatSelection;
+
+  @override
+  Future<String?> apiKey(int providerId) async => providerKeys[providerId];
+
+  @override
+  Future<List<VoiceProviderConfig>> voiceProviders() async => voiceList;
+
+  @override
+  Future<String?> voiceApiKey(VoiceProviderConfig config) async =>
+      voiceKeys[config.id];
+}
+
+class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
+  _TestQuickRecordingLibrary(super.root);
+
+  @override
+  Future<void> saveEdition(
+    String id,
+    RecordingTextVersion version,
+    Map<int, String> parts,
+  ) async {
+    recordings = [
+      for (final rec in recordings)
+        if (rec.id == id)
+          QuickRecording(
+            id: rec.id,
+            createdAt: rec.createdAt,
+            phase: rec.phase,
+            expectedCount: rec.expectedCount,
+            summary: rec.summary,
+            parts: [
+              for (final part in rec.parts)
+                if (parts.containsKey(part.index))
+                  QuickRecordingPart(
+                    index: part.index,
+                    offsetMs: part.offsetMs,
+                    durationMs: part.durationMs,
+                    path: part.path,
+                    transcript: version == RecordingTextVersion.local
+                        ? parts[part.index]
+                        : part.transcript,
+                    corrected: version == RecordingTextVersion.corrected
+                        ? parts[part.index]
+                        : part.corrected,
+                    cloud: version == RecordingTextVersion.cloud
+                        ? parts[part.index]
+                        : part.cloud,
+                    audioBytes: part.audioBytes,
+                    activity: part.activity,
+                  )
+                else
+                  part,
+            ],
+          )
+        else
+          rec,
+    ];
+    notifyListeners();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('RecordingSettings falls back to chat model and persists overrides', () async {
+    final store = _FakeChatStore()
+      ..providerList.addAll(const [
+        ProviderConfig(
+          id: 1,
+          name: 'OpenAI',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+          protocol: ApiProtocol.openAi,
+        ),
+        ProviderConfig(
+          id: 2,
+          name: 'Claude',
+          baseUrl: 'https://api.anthropic.com',
+          model: 'claude-sonnet',
+          protocol: ApiProtocol.anthropic,
+        ),
+      ])
+      ..chatSelection = const ChatSelection(1, 'gpt-4o');
+    final settings = RecordingSettings(store);
+
+    final fallback = await settings.textModel(RecordingTask.summary);
+    expect(fallback?.$1.id, 1);
+    expect(fallback?.$2, 'gpt-4o');
+
+    await settings.saveTextModel(
+      RecordingTask.correction,
+      const ChatSelection(2, 'claude-haiku'),
+    );
+    final chosen = await settings.textModel(RecordingTask.correction);
+    expect(chosen?.$1.id, 2);
+    expect(chosen?.$2, 'claude-haiku');
+  });
+
+  test('cloudTranscribeQuickRecording skips silence and saves per clip', () async {
+    final parts = [
+      const QuickRecordingPart(
+        index: 0,
+        offsetMs: 0,
+        durationMs: 25000,
+        path: '/tmp/0.m4a',
+        transcript: '',
+        audioBytes: 1024,
+        activity: [RecordingActivity(0, 25000, 'silence')],
+      ),
+      const QuickRecordingPart(
+        index: 1,
+        offsetMs: 25000,
+        durationMs: 25000,
+        path: '/tmp/1.m4a',
+        transcript: '旧文字',
+        audioBytes: 2048,
+        activity: [RecordingActivity(0, 25000, 'speech')],
+      ),
+    ];
+    final voice = VoiceProviderConfig(
+      id: 'v1',
+      name: 'DeepSeek Voice',
+      protocol: VoiceProtocol.deepseek,
+      baseUrl: 'https://api.deepseek.com',
+      asrModel: '',
+      ttsModel: '',
+      voice: '',
+    );
+    expect(recordingCloudVoiceLabel(voice), 'DeepSeek Voice');
+
+    final saved = <int, String>{};
+    final progress = <(int, int)>[];
+    final loadedIndices = <int>[];
+
+    await cloudTranscribeQuickRecording(
+      parts: parts,
+      voice: voice,
+      apiKey: 'secret-key',
+      loadPcm: (index) async {
+        loadedIndices.add(index);
+        return Uint8List(3200);
+      },
+      canceled: () => false,
+      clientChanged: (_) {},
+      onProgress: (done, total) => progress.add((done, total)),
+      save: (batch) async => saved.addAll(batch),
+      clientFactory: (cfg, key) => VoiceClient(
+        cfg,
+        key,
+        client: MockClient((request) async {
+          expect(request.url.path, '/tools/asr');
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({'text': '云端准确转写'})),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      ),
+    );
+
+    expect(loadedIndices, [1]);
+    expect(saved, {1: '云端准确转写'});
+    expect(progress, [(0, 1), (1, 1)]);
+  });
+
+  testWidgets(
+    'QuickRecordingsScreen shows size, opens settings, and checks delete-audio dialog',
+    timeout: const Timeout(Duration(seconds: 15)),
+    (tester) async {
+      late Directory root;
+      late QuickRecordingLibrary library;
+      await tester.runAsync(() async {
+        root = await Directory.systemTemp.createTemp('qr-widget-test-');
+        final folder = await Directory('${root.path}/$_id').create();
+        await File(
+          '${folder.path}/part-0.m4a',
+        ).writeAsBytes(List.filled(2048, 7));
+        await File('${folder.path}/part-0.json').writeAsString(
+          jsonEncode({
+            'id': _id,
+            'index': 0,
+            'createdAt': _start,
+            'startedAt': _start,
+            'durationMs': 25000,
+          }),
+        );
+        await File('${folder.path}/text-0.txt').writeAsString('测试语音内容');
+        await File('${folder.path}/activity-0.json').writeAsString(
+          jsonEncode({
+            'spans': [
+              {'start': 0, 'end': 25000, 'kind': 'speech'},
+            ],
+          }),
+        );
+        await File('${folder.path}/state.json').writeAsString(
+          jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 1}),
+        );
+        library = _TestQuickRecordingLibrary(root);
+        await library.refresh();
+      });
+      addTearDown(() async {
+        library.dispose();
+        await root.delete(recursive: true);
+      });
+
+      final voiceConfig = VoiceProviderConfig(
+        id: 'cloud-1',
+        name: 'Cloud ASR',
+        protocol: VoiceProtocol.openAi,
+        baseUrl: 'https://api.example.com/v1',
+        asrModel: 'whisper-1',
+        ttsModel: '',
+        voice: '',
+      );
+      final store = _FakeChatStore()
+        ..voiceList.add(voiceConfig)
+        ..values[RecordingSettings.cloudKey] = 'cloud-1';
+      final settings = RecordingSettings(store);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingsScreen(
+            summaryAccess: () async => true,
+            library: library,
+            recordingSettings: settings,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('2.0 KB'), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.gear), findsOneWidget);
+
+      await tester.tap(find.byIcon(CupertinoIcons.waveform));
+      await tester.pumpAndSettle();
+
+      expect(find.text('跳过静音'), findsOneWidget);
+      expect(find.text('云端大模型重新转写'), findsOneWidget);
+      expect(find.text('文字校正'), findsOneWidget);
+
+      // Missing key stops before upload and shows guidance.
+      await tester.tap(find.text('云端大模型重新转写'));
+      await tester.pumpAndSettle();
+      expect(find.text('前往录音设置'), findsOneWidget);
+
+      // Verify delete original audio dialog displays freed size.
+      await tester.tap(find.byIcon(CupertinoIcons.ellipsis_circle));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除原始音频'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2.0 KB'), findsWidgets);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // Verify navigating back and opening Recording Settings works.
+      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(CupertinoIcons.gear));
+      await tester.pumpAndSettle();
+      expect(find.text('AI 总结模型'), findsOneWidget);
+      expect(find.text('文字校正模型'), findsOneWidget);
+      expect(find.text('云端转写语音服务'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Cloud re-transcription requires confirmation before calling VoiceClient',
+    timeout: const Timeout(Duration(seconds: 15)),
+    (tester) async {
+      late Directory root;
+      late QuickRecordingLibrary library;
+      await tester.runAsync(() async {
+        root = await Directory.systemTemp.createTemp('qr-cloud-gate-');
+        final folder = await Directory('${root.path}/$_id').create();
+        await File(
+          '${folder.path}/part-0.m4a',
+        ).writeAsBytes(List.filled(1024, 3));
+        await File('${folder.path}/part-0.json').writeAsString(
+          jsonEncode({
+            'id': _id,
+            'index': 0,
+            'createdAt': _start,
+            'startedAt': _start,
+            'durationMs': 25000,
+          }),
+        );
+        await File('${folder.path}/text-0.txt').writeAsString('本地转写');
+        await File('${folder.path}/activity-0.json').writeAsString(
+          jsonEncode({
+            'spans': [
+              {'start': 0, 'end': 25000, 'kind': 'speech'},
+            ],
+          }),
+        );
+        await File('${folder.path}/state.json').writeAsString(
+          jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 1}),
+        );
+        library = _TestQuickRecordingLibrary(root);
+        await library.refresh();
+      });
+      addTearDown(() async {
+        library.dispose();
+        await root.delete(recursive: true);
+      });
+
+    final voiceConfig = VoiceProviderConfig(
+      id: 'cloud-1',
+      name: 'Cloud ASR',
+      protocol: VoiceProtocol.openAi,
+      baseUrl: 'https://api.example.com/v1',
+      asrModel: 'whisper-1',
+      ttsModel: '',
+      voice: '',
+    );
+    final store = _FakeChatStore()
+      ..voiceList.add(voiceConfig)
+      ..voiceKeys['cloud-1'] = 'fake-api-key'
+      ..values[RecordingSettings.cloudKey] = 'cloud-1';
+    final settings = RecordingSettings(store);
+
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+      call,
+    ) async {
+      if (call.method == 'pcm') return Uint8List(3200);
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        QuickRecordingLibrary.channel,
+        null,
+      ),
+    );
+
+    var uploads = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QuickRecordingDetailScreen(
+          id: _id,
+          library: library,
+          summaryAccess: () async => true,
+          recordingSettings: settings,
+          cloudClientFactory: (cfg, key) => VoiceClient(
+            cfg,
+            key,
+            client: MockClient((_) async {
+              uploads++;
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({'text': '云端新结果'})),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('云端大模型重新转写'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('云端大模型重新转写').last);
+    await tester.pumpAndSettle();
+
+    // Explicit token/cost warning dialog must appear before any upload!
+    expect(find.text('确认上传原音到云端？'), findsOneWidget);
+    expect(find.textContaining('Token'), findsOneWidget);
+    expect(uploads, 0);
+
+    // Canceling does not upload.
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(uploads, 0);
+
+    // Confirming uploads and switches to cloud transcript view.
+    await tester.tap(find.text('云端大模型重新转写'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('云端大模型重新转写').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认上传转写'));
+    await tester.pump();
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+
+    expect(uploads, 1);
+    expect(find.text('云端新结果'), findsOneWidget);
+    expect(formatRecordingBytes(1024), '1.0 KB');
+  });
+}

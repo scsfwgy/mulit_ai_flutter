@@ -1,0 +1,328 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
+
+const _id = '7BD5B0EB-587A-4485-B4BD-87D971B0F915';
+const _start = 1796690000000;
+
+Future<void> _part(
+  Directory folder,
+  int index, {
+  String? text,
+  String? corrected,
+  String? cloud,
+  List<Map<String, Object?>>? spans,
+  int offsetMs = -1,
+  bool createAudio = true,
+}) async {
+  if (createAudio) {
+    await File('${folder.path}/part-$index.m4a').writeAsBytes([0, 1, 2, 3]);
+  }
+  await File('${folder.path}/part-$index.json').writeAsString(
+    jsonEncode({
+      'id': _id,
+      'index': index,
+      'createdAt': _start,
+      'startedAt': _start + (offsetMs >= 0 ? offsetMs : index * 25000),
+      'durationMs': 25000,
+    }),
+  );
+  if (text != null) {
+    await File('${folder.path}/text-$index.txt').writeAsString(text);
+  }
+  if (corrected != null) {
+    await File('${folder.path}/corrected-$index.txt').writeAsString(corrected);
+  }
+  if (cloud != null) {
+    await File('${folder.path}/cloud-$index.txt').writeAsString(cloud);
+  }
+  if (spans != null) {
+    await File(
+      '${folder.path}/activity-$index.json',
+    ).writeAsString(jsonEncode({'spans': spans}));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late Directory folder;
+  late QuickRecordingLibrary library;
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('quick-recording-test-');
+    folder = await Directory('${root.path}/$_id').create();
+    library = QuickRecordingLibrary(root);
+  });
+  tearDown(() async {
+    library.dispose();
+    messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, null);
+    await root.delete(recursive: true);
+  });
+
+  test(
+    'out-of-order clips preserve their offsets and show the missing clip',
+    () async {
+      await _part(folder, 2, text: '');
+      await _part(folder, 0, text: '第一段');
+      await File('${folder.path}/state.json').writeAsString(
+        jsonEncode({'createdAt': _start, 'phase': 'paused', 'partCount': 3}),
+      );
+      await library.refresh();
+      final incomplete = library.recordings.single;
+      expect(incomplete.phase, QuickRecordingPhase.paused);
+      expect(incomplete.waitingForWatch, true);
+      expect(incomplete.missingIndices, [1]);
+      expect(incomplete.parts.map((part) => part.index), [0, 2]);
+      expect(incomplete.parts.map((part) => part.offsetMs), [0, 50000]);
+      expect(incomplete.transcribedCount, 2);
+
+      await _part(folder, 1);
+      await library.refresh();
+      expect(library.recordings.single.waitingForWatch, false);
+      expect(library.recordings.single.parts[1].transcript, isNull);
+    },
+  );
+
+  test(
+    'transcription resumes with only unfinished clips and stores activity spans',
+    () async {
+      await _part(
+        folder,
+        0,
+        text: '第一段',
+        spans: [
+          {'start': 0, 'end': 25000, 'kind': 'speech'},
+        ],
+      );
+      await _part(folder, 1);
+      await _part(folder, 2);
+      final calls = <int>[];
+      messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+        call,
+      ) async {
+        expect(call.method, 'analyze');
+        final args = call.arguments as Map;
+        final index = args['index'] as int;
+        expect(args['transcribe'], true);
+        calls.add(index);
+        if (index == 1) {
+          return {
+            'text': '',
+            'spans': [
+              {'start': 0, 'end': 25000, 'kind': 'silence'},
+            ],
+          };
+        }
+        return {
+          'text': '第三段',
+          'spans': [
+            {'start': 0, 'end': 25000, 'kind': 'speech'},
+          ],
+        };
+      });
+      final complete = Completer<void>();
+      library.addListener(() {
+        if (!complete.isCompleted &&
+            library.byId(_id)?.transcribedCount == 3 &&
+            library.byId(_id)?.parts[2].activity != null) {
+          complete.complete();
+        }
+      });
+      library.open();
+      await complete.future.timeout(const Duration(seconds: 5));
+      expect(calls, [1, 2]);
+      expect(await File('${folder.path}/text-1.txt').readAsString(), '');
+      expect(await File('${folder.path}/text-2.txt').readAsString(), '第三段');
+      expect(library.byId(_id)!.parts[1].isPureSilence, true);
+    },
+  );
+
+  test(
+    'deleted audio preserves transcripts, corrections, cloud text and summary',
+    () async {
+      await _part(
+        folder,
+        0,
+        text: '本地文字',
+        corrected: '校正文字',
+        cloud: '云端文字',
+        createAudio: false,
+      );
+      await File('${folder.path}/audio-removed').writeAsString('');
+      await File('${folder.path}/state.json').writeAsString(
+        jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 1}),
+      );
+      await library.refresh();
+      final item = library.recordings.single;
+      expect(item.hasAudio, false);
+      expect(item.audioBytes, 0);
+      expect(item.parts.single.transcript, '本地文字');
+      expect(item.parts.single.corrected, '校正文字');
+      expect(item.parts.single.cloud, '云端文字');
+    },
+  );
+
+  test(
+    'saveEdition persists local, corrected and cloud editions and summary staleness detects edits',
+    () async {
+      await _part(folder, 0, text: '今天讨论方案');
+      await library.refresh();
+      final initial = library.recordings.single;
+      final fp = quickRecordingSummaryFingerprint(
+        initial,
+        0,
+        25000,
+        RecordingTextVersion.corrected,
+      );
+      await library.saveSummary(
+        _id,
+        QuickRecordingSummary(
+          '会议总结',
+          'model',
+          0,
+          25000,
+          version: RecordingTextVersion.corrected,
+          fingerprint: fp,
+        ),
+      );
+      expect(
+        isQuickRecordingSummaryOutdated(
+          library.recordings.single,
+          library.recordings.single.summary!,
+          RecordingTextVersion.corrected,
+        ),
+        false,
+      );
+
+      await library.saveEdition(_id, RecordingTextVersion.corrected, {
+        0: '今天讨论了新方案。',
+      });
+      expect(
+        library.recordings.single.parts.single.corrected,
+        '今天讨论了新方案。',
+      );
+      expect(
+        isQuickRecordingSummaryOutdated(
+          library.recordings.single,
+          library.recordings.single.summary!,
+          RecordingTextVersion.corrected,
+        ),
+        true,
+      );
+
+      await library.saveEdition(_id, RecordingTextVersion.cloud, {
+        0: '今天讨论了最终方案。',
+      });
+      expect(library.recordings.single.parts.single.cloud, '今天讨论了最终方案。');
+
+      await library.saveEdition(_id, RecordingTextVersion.local, {0: '原始更新'});
+      expect(await File('${folder.path}/text-0.txt').readAsString(), '原始更新');
+    },
+  );
+
+  test('long summary input is bounded without losing multilingual text', () {
+    final input = List.filled(1501, '文🙂').join();
+    final chunks = quickRecordingSummaryChunks(input);
+    expect(chunks.map((chunk) => chunk.runes.length), [3000, 2]);
+    expect(chunks.join(), input);
+  });
+
+  test('parseRecordingCorrections validates structure, order and ids', () {
+    final parsed = parseRecordingCorrections(
+      '```json\n{"parts":[{"id":0,"text":"第一句。"},{"id":2,"text":"第二句。"}]}\n```',
+      [0, 2],
+    );
+    expect(parsed, {0: '第一句。', 2: '第二句。'});
+    expect(
+      () => parseRecordingCorrections('{"parts":[{"id":0,"text":"x"}]}', [
+        0,
+        1,
+      ]),
+      throwsFormatException,
+    );
+    expect(
+      () => parseRecordingCorrections(
+        '{"parts":[{"id":1,"text":"x"},{"id":0,"text":"y"}]}',
+        [0, 1],
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test(
+    'timeline groups consecutive silence, marks gaps and skips silence during seek',
+    () async {
+      await _part(
+        folder,
+        0,
+        text: '你好',
+        spans: [
+          {'start': 0, 'end': 8000, 'kind': 'speech'},
+          {'start': 8000, 'end': 25000, 'kind': 'silence'},
+        ],
+      );
+      await _part(
+        folder,
+        1,
+        text: '',
+        spans: [
+          {'start': 0, 'end': 25000, 'kind': 'silence'},
+        ],
+      );
+      await _part(
+        folder,
+        2,
+        text: '',
+        spans: [
+          {'start': 0, 'end': 25000, 'kind': 'silence'},
+        ],
+      );
+      await _part(
+        folder,
+        4,
+        text: '继续讨论',
+        offsetMs: 100000,
+        spans: [
+          {'start': 0, 'end': 5000, 'kind': 'ambient'},
+          {'start': 5000, 'end': 25000, 'kind': 'speech'},
+        ],
+      );
+      await File('${folder.path}/state.json').writeAsString(
+        jsonEncode({'createdAt': _start, 'phase': 'paused', 'partCount': 5}),
+      );
+      await library.refresh();
+      final rec = library.recordings.single;
+      final timeline = buildQuickRecordingTimeline(rec);
+
+      expect(timeline.length, 4);
+      expect(timeline[0], isA<TimelinePartItem>());
+      expect(timeline[1], isA<TimelineSilenceGroup>());
+      final silenceGroup = timeline[1] as TimelineSilenceGroup;
+      expect(silenceGroup.parts.map((p) => p.index), [1, 2]);
+      expect(silenceGroup.durationMs, 50000);
+      expect(timeline[2], isA<TimelineGapItem>());
+      expect((timeline[2] as TimelineGapItem).missingIndices, [3]);
+      expect(timeline[3], isA<TimelinePartItem>());
+
+      // Seeking into silence of part 0 with skipSilence=true jumps past parts 1-2 to part 4.
+      final skipped = resolveRecordingPosition(rec, 12000, skipSilence: true);
+      expect(skipped?.part.index, 4);
+      expect(skipped?.localMs, 0);
+      expect(skipped?.globalMs, 100000);
+
+      // With skipSilence=false, stays inside part 0 at 12000ms.
+      final exact = resolveRecordingPosition(rec, 12000, skipSilence: false);
+      expect(exact?.part.index, 0);
+      expect(exact?.localMs, 12000);
+      expect(exact?.globalMs, 12000);
+    },
+  );
+}

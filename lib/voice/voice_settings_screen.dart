@@ -38,13 +38,13 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
   Future<void> _load() async {
     final store = ChatStore.instance;
     final services = await store.voiceProviders();
-    var asr = await selectedVoiceId(store, 'voice_asr_id');
+    var asr = await selectedPhoneAsrId(store);
     var tts = await selectedVoiceId(store, 'voice_tts_id');
     if (services.length == 1) {
       asr ??= services.first.id;
       tts ??= services.first.id;
       if (await store.setting('voice_asr_id') == null) {
-        await store.saveSetting('voice_asr_id', asr);
+        await store.saveSetting('voice_asr_id', services.first.id);
       }
       if (await store.setting('voice_tts_id') == null) {
         await store.saveSetting('voice_tts_id', tts);
@@ -71,10 +71,13 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     }
   }
 
-  String _name(String? id) => id == systemVoiceId && supportsSystemVoice
-      ? T('i18n.apple_system_voice')
-      : _services.where((item) => item.id == id).firstOrNull?.name ??
-            T('i18n.not_set');
+  String _name(String? id) => switch (id) {
+    systemVoiceId when supportsSystemVoice => T('i18n.apple_system_voice'),
+    senseVoiceId when supportsSenseVoice => T('i18n.sensevoice_local'),
+    _ =>
+      _services.where((item) => item.id == id).firstOrNull?.name ??
+          T('i18n.not_set'),
+  };
 
   Future<void> _choose(bool asr) async {
     final value = await showAppModalPopup<String>(
@@ -88,6 +91,11 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
             CupertinoActionSheetAction(
               onPressed: () => Navigator.pop(context, systemVoiceId),
               child: Text(T('i18n.apple_system_voice')),
+            ),
+          if (asr && supportsSenseVoice)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(context, senseVoiceId),
+              child: Text(T('i18n.sensevoice_local')),
             ),
           for (final service in _services.where(
             (s) => !StorefrontPolicy.instance.blocks(
@@ -111,10 +119,15 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
       ),
     );
     if (value == null) return;
-    await ChatStore.instance.saveSetting(
-      asr ? 'voice_asr_id' : 'voice_tts_id',
-      value,
-    );
+    final store = ChatStore.instance;
+    if (asr && supportsSenseVoice) {
+      await store.saveTranscriptionSelection(
+        value,
+        phoneLocal: value == senseVoiceId,
+      );
+    } else {
+      await store.saveSetting(asr ? 'voice_asr_id' : 'voice_tts_id', value);
+    }
     await _load();
   }
 
@@ -191,7 +204,9 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
         children: [
           IosSection(
             footer: T(
-              supportsSystemVoice
+              _asrId == senseVoiceId
+                  ? 'i18n.sensevoice_local_hint'
+                  : supportsSystemVoice
                   ? 'i18n.system_voice_setup_hint'
                   : isDesktopApp
                   ? 'i18n.hold_to_record_slide_left'

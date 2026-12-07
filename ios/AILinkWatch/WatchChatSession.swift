@@ -35,7 +35,12 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   @Published private(set) var elapsedMs = 0
   @Published private(set) var level = 0.0
   @Published var releaseAction = WatchReleaseAction.send
-  @Published private(set) var language = UserDefaults.standard.string(forKey: "ai_link_phone_language") ?? "zh" { didSet { publishComplication() } }
+  @Published private(set) var language = UserDefaults.standard.string(forKey: "ai_link_phone_language") ?? "zh" {
+    didSet {
+      publishComplication()
+      quickRecording.publishShortcut()
+    }
+  }
   @Published private(set) var speak = false
   @Published private(set) var systemVoiceIdentifier = UserDefaults.standard.string(forKey: "ai_link_watch_system_voice") ?? ""
   @Published private(set) var playing = false { didSet { publishComplication() } }
@@ -87,10 +92,15 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   private var lastComplication: WatchComplicationSnapshot?
   private var complicationReloadAt = Date.distantPast
   private var complicationTask: Task<Void, Never>?
+  let quickRecording = WatchQuickRecording()
+  private var quickRecordingUpdates: AnyCancellable?
 
 
   override init() {
     super.init()
+    quickRecordingUpdates = quickRecording.objectWillChange.sink { [weak self] in
+      self?.objectWillChange.send()
+    }
     ApplePurchaseStore.shared.onChange = { [weak self] in
       guard let self else { return }
       self.objectWillChange.send()
@@ -403,6 +413,10 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
 
   func startRecording() {
     guard !usesSystemInput else { return }
+    guard !quickRecording.ownsMicrophone else {
+      setStatus("请先暂停随手录音", "Pause quick recording first")
+      return
+    }
     pressActive = true
     guard ApplePurchaseStore.shared.canUse else {
       setStatus("请在 iPhone 领取试用或永久解锁，再刷新权益", "Start a trial or unlock on iPhone, then refresh access")
@@ -447,7 +461,7 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   }
 
   private func beginRecording() {
-    guard !recording && !busy && textReady && asrReady else { return }
+    guard !recording && !busy && !quickRecording.ownsMicrophone && textReady && asrReady else { return }
     do {
       stopPlayback()
       try AVAudioSession.sharedInstance().setCategory(.playAndRecord)
@@ -604,6 +618,7 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   }
 
   private func startSpeech(_ result: String, config: WatchNetworkConfiguration) {
+    guard !quickRecording.ownsMicrophone else { return }
     stopPlayback()
     if config.systemTts == true {
       let text = WatchMarkdownDocument(result).blocks.map { String($0.text.characters) }.joined(separator: "\n")
@@ -682,6 +697,7 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
     stopPlayback()
     do { try configurationStore.clear() }
     catch { failRequest(error); return }
+    quickRecording.clear()
     // Clear as one display update, before dropping the keys used for redaction.
     let wasReady = complicationReady
     complicationReady = false
@@ -791,7 +807,9 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   }
 
   private func playAudio(at url: URL) {
-    guard speak && !recording else { try? FileManager.default.removeItem(at: url); return }
+    guard speak && !recording && !quickRecording.ownsMicrophone else {
+      try? FileManager.default.removeItem(at: url); return
+    }
     stopPlayback()
     do {
       try AVAudioSession.sharedInstance().setCategory(.playback)
@@ -823,7 +841,7 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
     playbackURL = nil
     player = nil
     playing = false
-    try? AVAudioSession.sharedInstance().setActive(false)
+    if !quickRecording.ownsMicrophone { try? AVAudioSession.sharedInstance().setActive(false) }
   }
 
   nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
@@ -857,7 +875,11 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
     DispatchQueue.main.async {
       self.apply(session.receivedApplicationContext)
       self.objectWillChange.send()
-      if state == .activated { self.sendPendingSettingsRequest(); self.refreshPurchases() }
+      if state == .activated {
+        self.sendPendingSettingsRequest()
+        self.refreshPurchases()
+        self.quickRecording.sync()
+      }
       else { self.finishSettingsRequest(success: false) }
     }
   }
@@ -865,7 +887,11 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
     DispatchQueue.main.async {
       self.objectWillChange.send()
-      if session.isReachable { self.refreshPhoneSettings(); self.refreshPurchases() }
+      if session.isReachable {
+        self.refreshPhoneSettings()
+        self.refreshPurchases()
+        self.quickRecording.sync()
+      }
     }
   }
 
@@ -878,7 +904,9 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   }
 
   nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
-    DispatchQueue.main.async { self.apply(userInfo) }
+    DispatchQueue.main.async {
+      if !self.quickRecording.receiveReceipt(userInfo) { self.apply(userInfo) }
+    }
   }
 
   nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
@@ -904,11 +932,22 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
 
   nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
     DispatchQueue.main.async {
+      if self.quickRecording.transferFinished(fileTransfer) { return }
       self.relay.finished(fileTransfer, error: error)
       if error != nil && fileTransfer.file.metadata?["id"] as? String == self.syncID { self.syncID = nil }
       if let url = self.outgoing.removeValue(forKey: fileTransfer) {
         try? FileManager.default.removeItem(at: url)
       }
     }
+  }
+
+  nonisolated func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
+    DispatchQueue.main.async { self.quickRecording.statusTransferFinished(userInfoTransfer, error: error) }
+  }
+
+  func toggleQuickRecording() {
+    guard !recording, !permissionPending, !recordingPreflight else { return }
+    if !quickRecording.ownsMicrophone { stopPlayback() }
+    quickRecording.toggle()
   }
 }

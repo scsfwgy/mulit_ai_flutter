@@ -4,6 +4,82 @@ import StoreKitTest
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
+  func testQuickRecordingInboxDeduplicatesAndRejectsCorruptClips() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let sample = root.appendingPathComponent("incoming.m4a")
+    let original = Data([1, 2, 3, 4])
+    try original.write(to: sample)
+    let id = UUID().uuidString
+    let digest = try QuickRecordingWire.digest(sample)
+    let part = QuickRecordingPart(
+      id: id, index: 2, createdAt: 1, startedAt: 50_001,
+      durationMs: 25_000, checksum: digest
+    )
+    let inbox = QuickRecordingInbox(root: root)
+    XCTAssertTrue(inbox.persistPart(sample, part: part))
+    XCTAssertTrue(inbox.persistPart(sample, part: part))
+    let directory = root.appendingPathComponent(id)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 2)
+    let saved = directory.appendingPathComponent(part.audioName)
+    XCTAssertEqual(try Data(contentsOf: saved), original)
+
+    try FileManager.default.removeItem(at: saved)
+    try Data([5, 6]).write(to: sample)
+    XCTAssertFalse(inbox.persistPart(sample, part: part))
+    try original.write(to: sample)
+    XCTAssertTrue(inbox.persistPart(sample, part: part))
+    XCTAssertEqual(try Data(contentsOf: saved), original)
+  }
+
+  func testQuickRecordingInboxDeleteOriginalAudioRules() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let id = UUID().uuidString
+    let directory = root.appendingPathComponent(id)
+    let sample0 = root.appendingPathComponent("clip0.m4a")
+    let sample1 = root.appendingPathComponent("clip1.m4a")
+    try Data([1, 2, 3]).write(to: sample0)
+    try Data([4, 5, 6]).write(to: sample1)
+    let part0 = QuickRecordingPart(
+      id: id, index: 0, createdAt: 1, startedAt: 1,
+      durationMs: 25_000, checksum: try QuickRecordingWire.digest(sample0)
+    )
+    let part1 = QuickRecordingPart(
+      id: id, index: 1, createdAt: 1, startedAt: 25_001,
+      durationMs: 25_000, checksum: try QuickRecordingWire.digest(sample1)
+    )
+    let inbox = QuickRecordingInbox(root: root)
+    XCTAssertTrue(inbox.persistPart(sample0, part: part0))
+    try QuickRecordingWire.save(
+      QuickRecordingState(id: id, createdAt: 1, revision: 1, phase: .paused, partCount: 2, recordedMs: 50_000),
+      at: directory.appendingPathComponent("state.json")
+    )
+    XCTAssertThrowsError(try inbox.deleteOriginalAudio(id))
+
+    try QuickRecordingWire.save(
+      QuickRecordingState(id: id, createdAt: 1, revision: 2, phase: .finished, partCount: 2, recordedMs: 50_000),
+      at: directory.appendingPathComponent("state.json")
+    )
+    XCTAssertThrowsError(try inbox.deleteOriginalAudio(id))
+
+    XCTAssertTrue(inbox.persistPart(sample1, part: part1))
+    try "第一段".write(to: directory.appendingPathComponent("text-0.txt"), atomically: true, encoding: .utf8)
+    try "{\"text\":\"总结\"}".write(to: directory.appendingPathComponent("summary.json"), atomically: true, encoding: .utf8)
+    try inbox.deleteOriginalAudio(id)
+
+    XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("audio-removed").path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(part0.audioName).path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(part1.audioName).path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(part0.manifestName).path))
+    XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("text-0.txt"), encoding: .utf8), "第一段")
+    XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("summary.json"), encoding: .utf8), "{\"text\":\"总结\"}")
+    XCTAssertTrue(inbox.persistPart(sample0, part: part0))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(part0.audioName).path))
+  }
+
   // Every test uses its own journal; never touch a user's Keychain purchases.
   @MainActor
   private func makeStore(enabled: Bool,

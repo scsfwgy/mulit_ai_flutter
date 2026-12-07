@@ -353,6 +353,10 @@ final class AppleWatchBridge: NSObject, WCSessionDelegate {
   }
 
   func session(_ session: WCSession, didReceive file: WCSessionFile) {
+    if file.metadata?["kind"] as? String == QuickRecordingWire.part {
+      QuickRecordingInbox.shared.receive(file, session: session)
+      return
+    }
     guard let kind = file.metadata?["kind"] as? String, let id = file.metadata?["id"] as? String,
           let data = try? Data(contentsOf: file.fileURL), !data.isEmpty, data.count <= 4 * 1024 * 1024 else { return }
     DispatchQueue.main.async {
@@ -370,6 +374,12 @@ final class AppleWatchBridge: NSObject, WCSessionDelegate {
         args["audio"] = FlutterStandardTypedData(bytes: data)
         _ = self.accept(args)
       }
+    }
+  }
+
+  func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+    if userInfo["kind"] as? String == QuickRecordingWire.status {
+      QuickRecordingInbox.shared.receiveState(userInfo)
     }
   }
 

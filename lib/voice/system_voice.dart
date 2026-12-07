@@ -36,6 +36,9 @@ class SystemVoice {
         T(switch (error.code) {
           'speech_permission' => 'i18n.system_speech_permission',
           'speech_unavailable' => 'i18n.system_speech_unavailable',
+          'invalid_audio' when method == 'transcribeWithSenseVoice' =>
+            'i18n.transcription_failed_try_again',
+          'sensevoice_unavailable' => 'i18n.sensevoice_unavailable',
           _ => 'i18n.system_voice_failed',
         }),
       );
@@ -51,6 +54,11 @@ class SystemVoice {
       validateTranscript(
         await _call<String>('transcribe', {'audio': audio, 'locale': locale}) ??
             '',
+      );
+
+  static Future<String> transcribeWithSenseVoice(Uint8List pcm16) async =>
+      validateTranscript(
+        await _call<String>('transcribeWithSenseVoice', {'audio': pcm16}) ?? '',
       );
 
   static Future<List<SystemSpeechVoice>> availableVoices() async {

@@ -50,6 +50,7 @@ import 'package:mulit_ai_flutter/core/project_store.dart';
 import 'package:mulit_ai_flutter/core/storefront_policy.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/provider/provider_screen.dart';
+import 'package:mulit_ai_flutter/recording/quick_recordings_screen.dart';
 import 'package:mulit_ai_flutter/search/search_service.dart';
 import 'package:mulit_ai_flutter/search/search_settings_screen.dart';
 import 'package:mulit_ai_flutter/settings/purchase_screen.dart';
@@ -240,7 +241,11 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   final _recordClock = Stopwatch();
   StreamSubscription<Amplitude>? _amplitudeSubscription;
   bool _transcribing = false;
-  bool _recordingUsesSystemVoice = false;
+  String? _recordingAsrId;
+  bool get _recordingWithSenseVoice =>
+      supportsSenseVoice && _recordingAsrId == senseVoiceId;
+  bool get _recordingWithSystemVoice =>
+      supportsSystemVoice && _recordingAsrId == systemVoiceId;
   bool _preparingVoiceRecording = false;
   bool _systemSpeechPlaying = false;
   int _transcriptionGeneration = 0;
@@ -1057,6 +1062,16 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     await _openSettings();
   }
 
+  Future<void> _openQuickRecordings() async {
+    _closeTopics();
+    await _pushRoute<void>(
+      appPageRoute(
+        builder: (_) =>
+            QuickRecordingsScreen(summaryAccess: _ensurePurchaseAccess),
+      ),
+    );
+  }
+
   Future<void> _newTopic({int? projectId, bool explicitProject = false}) async {
     if (_switchingDraft || _pickingAttachment || _starting && !_sending) return;
     setState(() => _switchingDraft = true);
@@ -1364,11 +1379,9 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
         _starting) {
       return;
     }
-    _recordingUsesSystemVoice = await usesSystemVoice(
-      ChatStore.instance,
-      'voice_asr_id',
-    );
-    if (!_recordingUsesSystemVoice &&
+    _recordingAsrId = await selectedPhoneAsrId(ChatStore.instance);
+    if (!_recordingWithSenseVoice &&
+        !_recordingWithSystemVoice &&
         await _selectedVoiceService('voice_asr_id', openSettings: false) ==
             null) {
       _endVoicePress();
@@ -1378,7 +1391,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     try {
       if (!await _ensurePurchaseAccess()) return;
       if (_systemSpeechPlaying) await SystemVoice.stop();
-      if (_recordingUsesSystemVoice) {
+      if (_recordingWithSystemVoice) {
         await SystemVoice.prepareRecognition(_speechLocale);
       }
       if (!await _recorder.hasPermission()) {
@@ -1483,13 +1496,15 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       if (recording == null) {
         throw VoiceException(T('i18n.audio_capture_failed_try_again'));
       }
-      final data = await recording.finish();
+      final data = await recording.finish(asWav: !_recordingWithSenseVoice);
       if (!await _ensurePurchaseAccess() ||
           transcriptionGeneration != _transcriptionGeneration) {
         return;
       }
       final String transcript;
-      if (_recordingUsesSystemVoice) {
+      if (_recordingWithSenseVoice) {
+        transcript = await SystemVoice.transcribeWithSenseVoice(data);
+      } else if (_recordingWithSystemVoice) {
         transcript = await SystemVoice.transcribe(data, _speechLocale);
       } else {
         final service = await _selectedVoiceService(
@@ -2573,6 +2588,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     onSelect: _chooseTopic,
     onNew: _newFromDrawer,
     onSettings: _settingsFromDrawer,
+    onQuickRecordings: supportsSenseVoice ? _openQuickRecordings : null,
     onChanged: _load,
   );
 

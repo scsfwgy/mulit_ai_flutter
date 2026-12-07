@@ -66,6 +66,18 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
             result(self.makeError("invalid_audio")); return
           }
           self.transcribe(bytes.data, locale: locale, result: result)
+        case "transcribeWithSenseVoice":
+          guard let bytes = args["audio"] as? FlutterStandardTypedData else {
+            result(self.makeError("invalid_audio")); return
+          }
+          SenseVoiceRecognizer.shared.transcribe(bytes.data) { outcome in
+            switch outcome {
+            case .success(let text): result(text)
+            case .failure(SenseVoiceRecognizer.Failure.invalidAudio):
+              result(self.makeError("invalid_audio"))
+            case .failure: result(self.makeError("sensevoice_unavailable"))
+            }
+          }
         case "cancelRecognition":
           self.finishRecognition(self.makeError("cancelled")); result(nil)
         case "speak":

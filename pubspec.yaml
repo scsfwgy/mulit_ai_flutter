@@ -93,6 +93,10 @@ flutter:
     - assets/branding/ai_link_icon_source.png
     - assets/provider_icons/
     - assets/licenses/luban.txt
+    - assets/licenses/sensevoice-small.txt
+    - assets/licenses/sherpa-onnx.txt
+    - assets/licenses/silero-vad.txt
+    - assets/licenses/onnxruntime.txt
     # 每语言一份文案配置；新增语言只需在此目录增加同名 JSON。
     - assets/i18n/
     - assets/fonts/NotoSansSC-Regular.ttf

@@ -364,6 +364,7 @@ const memoryEnabledSetting = 'memory_enabled';
 const memoryInGlobalPromptSetting = 'memory_in_global_prompt';
 const memoryProfileSetting = 'memory_profile';
 const memoryRevisionSetting = 'memory_revision';
+const phoneLocalAsrSetting = 'phone_local_asr';
 
 String memoryCursorSetting(int topicId) => 'memory_cursor_$topicId';
 
@@ -1199,6 +1200,14 @@ class ChatStore {
 
   /// Clears app-owned local data after explicit confirmation in the UI.
   Future<void> clearAllData() async {
+    if (supportsSenseVoice) {
+      try {
+        await const MethodChannel('between_models/quick_recordings')
+            .invokeMethod<void>('clear');
+      } on MissingPluginException {
+        // Older native hosts have no recording archive.
+      }
+    }
     if (supportsIncomingShare) {
       try {
         await const MethodChannel('between_models/incoming_share')
@@ -1273,6 +1282,17 @@ class ChatStore {
     ].contains(key)) {
       _watchConfigurationChanges.add(null);
     }
+  }
+
+  Future<void> saveTranscriptionSelection(
+    String id, {
+    required bool phoneLocal,
+  }) async {
+    await (await db).transaction((txn) async {
+      await _putSetting(txn, phoneLocalAsrSetting, phoneLocal ? '1' : '0');
+      if (!phoneLocal) await _putSetting(txn, 'voice_asr_id', id);
+    });
+    if (!phoneLocal) _watchConfigurationChanges.add(null);
   }
 
   Future<ChatSelection?> lastChatSelection() async =>

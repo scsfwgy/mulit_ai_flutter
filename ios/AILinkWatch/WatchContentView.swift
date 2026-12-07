@@ -6,6 +6,7 @@ struct WatchContentView: View {
   @ObservedObject private var purchases = ApplePurchaseStore.shared
   @Environment(\.scenePhase) private var scenePhase
   @State private var page = 0
+  @State private var pendingRecordingAction: WatchRecordingShortcut.Action?
   @AppStorage("watchGestureGuideSeen") private var guideSeen = false
   @AppStorage("watchSimpleRecording") private var simpleRecording = false
   @GestureState private var holdingChat = false
@@ -24,6 +25,7 @@ struct WatchContentView: View {
         .allowsHitTesting(page == 0 && guideSeen)
         .accessibilityHidden(page != 0 || !guideSeen)
       if page == 1 { settingsPage }
+      else if page == 2 { quickRecordingPage }
       else if !guideSeen { introduction }
     }
     .safeAreaInset(edge: .top, spacing: 4) {
@@ -40,6 +42,8 @@ struct WatchContentView: View {
       if phase == .active {
         session.refreshPhoneSettings()
         session.refreshPurchases()
+        session.quickRecording.returnedToForeground()
+        runRecordingAction()
         Task { await purchases.refresh() }
       }
       else { session.cancelRecording() }
@@ -55,12 +59,18 @@ struct WatchContentView: View {
       Button(label("清除", "Clear"), role: .destructive) { session.clearLocalData() }
       Button(label("取消", "Cancel"), role: .cancel) {}
     } message: {
-      Text(label("将删除手表保存的密钥、问答和未同步记录，手机数据保留。重新使用需同步手机配置。",
-        "Deletes watch credentials, chats and pending sync records. Phone data remains. Sync phone settings to use again."))
+      Text(label("将删除手表保存的密钥、问答和未同步录音，手机数据保留。重新使用需同步手机配置。",
+        "Deletes watch credentials, chats, and unsynced recordings. Phone data remains. Sync phone settings to use again."))
     }
     .onOpenURL { url in
-      guard WatchChatShortcut.opensChat(url) else { return }
-      page = 0
+      if WatchChatShortcut.opensChat(url) {
+        pendingRecordingAction = nil
+        page = 0
+      } else if let action = WatchRecordingShortcut.action(url) {
+        page = 2
+        pendingRecordingAction = action
+        runRecordingAction()
+      }
     }
     .onChange(of: page) { _, value in
       if value != 0 { session.cancelRecording() }
@@ -72,6 +82,63 @@ struct WatchContentView: View {
         session.cancelRecording()
         recordingPressStarted = false
       }
+    }
+  }
+
+  private func runRecordingAction() {
+    guard scenePhase == .active, page == 2, let action = pendingRecordingAction else { return }
+    pendingRecordingAction = nil
+    let quick = session.quickRecording
+    switch action {
+    case .start:
+      if quick.state == nil && !quick.requesting { session.toggleQuickRecording() }
+    case .finish(let id):
+      if quick.state?.id == id.uuidString && !quick.requesting { quick.finish() }
+    case .open: break
+    }
+  }
+
+  private var quickRecordingPage: some View {
+    let quick = session.quickRecording
+    return ScrollView {
+      VStack(spacing: 9) {
+        Text(label("随手录音", "Quick Recording")).font(.headline)
+        if quick.state != nil {
+          TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            let seconds = quick.elapsed(at: timeline.date)
+            Text("\(seconds / 60):\(String(format: "%02d", seconds % 60))")
+              .font(.title2).monospacedDigit()
+              .foregroundStyle(quick.isRecording ? .red : .primary)
+              .accessibilityLabel(label("已录时长", "Recorded duration"))
+          }
+          Text(quick.isRecording ? label("正在录音", "Recording")
+               : quick.state?.phase == .interrupted ? label("已中断", "Interrupted")
+               : label("已暂停", "Paused"))
+            .font(.caption2)
+        }
+        if quick.requesting {
+          ProgressView(label("等待麦克风授权", "Waiting for microphone access")).font(.caption2)
+        } else if quick.permissionDenied {
+          Text(label("请允许手表使用麦克风", "Allow microphone access on your watch"))
+            .font(.caption2).foregroundStyle(.orange)
+        } else if quick.storageError {
+          Text(label("录音中断，请检查手表可用空间", "Recording interrupted. Check watch storage."))
+            .font(.caption2).foregroundStyle(.orange)
+        }
+        Button { session.toggleQuickRecording() } label: {
+          Label(quick.isRecording ? label("暂停", "Pause")
+                  : quick.state == nil ? label("开始录音", "Start recording") : label("继续录音", "Resume"),
+                systemImage: quick.isRecording ? "pause.circle.fill" : "record.circle")
+        }
+        .tint(quick.isRecording ? .red : accent)
+        .disabled(session.recording || quick.requesting)
+        if quick.state != nil {
+          Button(label("结束录音", "Finish recording")) { quick.finish() }
+            .disabled(quick.requesting)
+        }
+        Button(label("返回设置", "Back to settings")) { page = 1 }
+          .buttonStyle(.plain).font(.caption2).foregroundStyle(.secondary)
+      }.frame(maxWidth: .infinity)
     }
   }
 
@@ -115,7 +182,7 @@ struct WatchContentView: View {
               Image(systemName: "mic.fill").font(.system(size: 24))
             } onSubmit: { session.acceptSystemTranscript($0) }
             .accessibilityLabel(label("语音或文字提问", "Ask by voice or text"))
-            .disabled(session.busy)
+            .disabled(session.busy || session.quickRecording.ownsMicrophone)
             .frame(maxWidth: .infinity)
           }
 
@@ -197,6 +264,9 @@ struct WatchContentView: View {
         }
         Text(session.connectionLabel).font(.system(size: 12)).foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
+        Button { page = 2 } label: {
+          Label(label("随手录音", "Quick Recording"), systemImage: "record.circle")
+        }
         Button(label("开启新话题", "Start new topic")) {
           session.startNewTopic()
           page = 0

@@ -29,6 +29,15 @@ void main() {
     },
   );
 
+  test('SenseVoice capture keeps PCM bytes without a WAV header', () async {
+    final stream = StreamController<Uint8List>();
+    final recording = PcmVoiceRecording(stream.stream);
+    stream.add(Uint8List.fromList([1, 2, 3, 4]));
+    final finish = recording.finish(asWav: false);
+    await stream.close();
+    expect(await finish, [1, 2, 3, 4]);
+  });
+
   test('empty and interrupted capture cannot produce an upload', () async {
     final stream = StreamController<Uint8List>();
     final recording = PcmVoiceRecording(stream.stream);

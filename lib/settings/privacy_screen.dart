@@ -132,6 +132,16 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                   title: T('i18n.apple_system_voice'),
                   detail: T('i18n.system_voice_privacy'),
                 ),
+              if (supportsSenseVoice)
+                _PrivacyRow(
+                  title: T('i18n.sensevoice_local'),
+                  detail: T('i18n.sensevoice_local_hint'),
+                ),
+              if (supportsSenseVoice)
+                _PrivacyRow(
+                  title: T('i18n.quick_recordings'),
+                  detail: T('i18n.quick_recording_privacy'),
+                ),
               if (supportsWatchCompanion)
                 _PrivacyRow(
                   title: T('i18n.watch_data'),

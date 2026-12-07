@@ -17,5 +17,7 @@
       <key>CFBundleURLSchemes</key><array><string>$(AILINK_WATCH_URL_SCHEME)</string></array>
     </dict>
   </array>
+  <key>UIBackgroundModes</key>
+  <array><string>audio</string></array>
 </dict>
 </plist>

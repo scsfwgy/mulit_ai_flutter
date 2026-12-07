@@ -25,6 +25,7 @@ class TopicScreen extends StatefulWidget {
     this.onSearchSelect,
     this.onNewInProject,
     this.onChooseProject,
+    this.onQuickRecordings,
     required this.onClose,
     required this.onSelect,
     required this.onNew,
@@ -44,6 +45,7 @@ class TopicScreen extends StatefulWidget {
   final ValueChanged<int> onSelect;
   final VoidCallback onNew;
   final VoidCallback onSettings;
+  final VoidCallback? onQuickRecordings;
   final VoidCallback onChanged;
 
   @override
@@ -586,23 +588,55 @@ class _TopicScreenState extends State<TopicScreen> {
           Divider(height: .5, color: IosColors.separator),
           SizedBox(
             height: 62,
-            child: Align(
-              alignment: Alignment.bottomLeft,
-              child: CupertinoButton(
-                padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
-                onPressed: widget.onSettings,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(CupertinoIcons.gear, color: IosColors.blue, size: 22),
-                    const SizedBox(width: 6),
-                    Text(
-                      T('i18n.settings'),
-                      style: TextStyle(color: IosColors.blue),
-                    ),
-                  ],
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                CupertinoButton(
+                  padding: const EdgeInsets.fromLTRB(18, 4, 12, 4),
+                  onPressed: widget.onSettings,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.gear,
+                        color: IosColors.blue,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        T('i18n.settings'),
+                        style: TextStyle(color: IosColors.blue),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+                if (widget.onQuickRecordings case final onRecordings?)
+                  Flexible(
+                    child: CupertinoButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      onPressed: onRecordings,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.waveform,
+                            color: IosColors.blue,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              T('i18n.quick_recordings'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: IosColors.blue),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ],
