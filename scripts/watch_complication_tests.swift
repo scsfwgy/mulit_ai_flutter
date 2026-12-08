@@ -55,14 +55,14 @@ struct WatchComplicationTests {
     let decoded = try JSONDecoder().decode(WatchComplicationSnapshot.self, from: encoded)
     precondition(decoded == redacted)
     precondition(!String(decoding: encoded, as: UTF8.self).contains("secret-key"))
-    let url = WatchRecordingShortcut.toggleURL
+    let url = WatchRecordingShortcut.recordingURL
     let base = "\(WatchChatShortcut.scheme)://recording"
     let oldID = UUID()
-    precondition(WatchRecordingShortcut.action(url) == .toggle)
-    precondition(WatchRecordingShortcut.action(URL(string: "\(base)/toggle?start=1")!) == .open)
-    precondition(WatchRecordingShortcut.action(URL(string: "\(base)?start=1")!) == .start)
-    precondition(WatchRecordingShortcut.action(URL(string: "\(base)?finish=\(oldID)")!) == .finish(oldID))
-    precondition(WatchRecordingShortcut.action(WatchChatShortcut.chatURL) == nil)
+    precondition(WatchRecordingShortcut.opensRecording(url))
+    precondition(WatchRecordingShortcut.opensRecording(URL(string: "\(base)/toggle")!))
+    precondition(WatchRecordingShortcut.opensRecording(URL(string: "\(base)?start=1")!))
+    precondition(WatchRecordingShortcut.opensRecording(URL(string: "\(base)?finish=\(oldID)")!))
+    precondition(!WatchRecordingShortcut.opensRecording(WatchChatShortcut.chatURL))
     print("Watch complication state, preview, redaction, expiry and shortcut checks passed")
   }
 }

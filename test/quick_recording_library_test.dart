@@ -277,6 +277,20 @@ void main() {
     expect(chunks.join(), input);
   });
 
+  test('cloud failures persist beside older text and clear on successful retry', () async {
+    await _part(folder, 0, text: 'original', cloud: 'previous');
+    await library.saveCloudFailure(_id, 0);
+    var part = library.byId(_id)!.parts.single;
+    expect(part.cloudFailed, isTrue);
+    expect(part.cloud, 'previous');
+    expect(part.transcript, 'original');
+
+    await library.saveEdition(_id, RecordingTextVersion.cloud, {0: 'retried'});
+    part = library.byId(_id)!.parts.single;
+    expect(part.cloudFailed, isFalse);
+    expect(part.cloud, 'retried');
+  });
+
   test('parseRecordingCorrections validates structure, order and ids', () {
     final parsed = parseRecordingCorrections(
       '```json\n{"parts":[{"id":0,"text":"第一句。"},{"id":2,"text":"第二句。"}]}\n```',

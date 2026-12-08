@@ -91,6 +91,7 @@ class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
                     cloud: version == RecordingTextVersion.cloud
                         ? parts[part.index]
                         : part.cloud,
+                    cloudFailed: version != RecordingTextVersion.cloud && part.cloudFailed,
                     audioBytes: part.audioBytes,
                     activity: part.activity,
                   )
@@ -309,6 +310,53 @@ void main() {
     },
   );
 
+  test('cloud re-transcription marks the failed clip and stops the batch', () async {
+    final failed = <int>[];
+    final loaded = <int>[];
+    await expectLater(
+      cloudTranscribeQuickRecording(
+        parts: [
+          for (var index = 0; index < 2; index++)
+            QuickRecordingPart(
+              index: index,
+              offsetMs: index * 25000,
+              durationMs: 25000,
+              path: '/part-$index.m4a',
+              transcript: null,
+              audioBytes: 1,
+            ),
+        ],
+        voice: VoiceProviderConfig(
+          id: 'test',
+          name: 'Test ASR',
+          protocol: VoiceProtocol.openAi,
+          baseUrl: 'https://api.example.com/v1',
+          asrModel: 'whisper-1',
+          ttsModel: '',
+          voice: '',
+        ),
+        apiKey: 'fake',
+        loadPcm: (index) async {
+          loaded.add(index);
+          return Uint8List(3200);
+        },
+        canceled: () => false,
+        clientChanged: (_) {},
+        onProgress: (_, _) {},
+        save: (_) async => fail('no failed transcript should be saved'),
+        saveFailure: (index) async => failed.add(index),
+        clientFactory: (config, key) => VoiceClient(
+          config,
+          key,
+          client: MockClient((_) async => http.Response('unavailable', 503)),
+        ),
+      ),
+      throwsA(isA<VoiceException>()),
+    );
+    expect(loaded, [0]);
+    expect(failed, [0]);
+  });
+
   testWidgets(
     'Cloud confirmation lists whole clips and sends only the confirmed selection',
     timeout: const Timeout(Duration(seconds: 15)),
@@ -470,6 +518,84 @@ void main() {
     },
   );
 
+  testWidgets('filters daily totals and compares independently visible versions', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    QuickRecording recording(String id, int day, int hour, int duration) => QuickRecording(
+      id: id,
+      createdAt: DateTime(2026, 12, day, hour),
+      phase: QuickRecordingPhase.finished,
+      expectedCount: 1,
+      parts: [
+        QuickRecordingPart(
+          index: 0,
+          offsetMs: 0,
+          durationMs: duration,
+          path: '/part-0.m4a',
+          transcript: '原始内容',
+          corrected: '校验内容',
+          cloudFailed: true,
+          audioBytes: 1,
+        ),
+      ],
+    );
+    final library = QuickRecordingLibrary()
+      ..loading = false
+      ..recordings = [
+        recording('today-2', 8, 12, 45000),
+        recording('today-1', 8, 9, 35000),
+        recording('yesterday', 7, 9, 25000),
+      ];
+    addTearDown(library.dispose);
+    final store = _FakeChatStore();
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(MaterialApp(
+      home: QuickRecordingsScreen(
+        library: library,
+        recordingSettings: RecordingSettings(store),
+        summaryAccess: () async => true,
+      ),
+    ));
+    expect(find.textContaining('2 次 · 共 1:20'), findsOneWidget);
+    expect(find.textContaining('1 次 · 共 0:25'), findsOneWidget);
+    await tester.tap(find.text('筛选日期'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('7'));
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 次 · 共 1:20'), findsNothing);
+    expect(find.textContaining('1 次 · 共 0:25'), findsOneWidget);
+
+    await tester.tap(find.byIcon(CupertinoIcons.waveform));
+    await tester.pumpAndSettle();
+    expect(find.text('原始内容'), findsOneWidget);
+    expect(find.text('校验内容'), findsOneWidget);
+    expect(find.text('云端转写失败'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilterChip, '云端转写'));
+    await tester.pumpAndSettle();
+    expect(find.text('云端转写失败'), findsNothing);
+    expect(await RecordingSettings(store).visibleTranscriptVersions(), {
+      RecordingTextVersion.local, RecordingTextVersion.corrected,
+    });
+    await tester.tap(find.text('查看全文'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('原始识别'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('复制全文'));
+    await tester.pumpAndSettle();
+    expect(copied, '原始内容');
+  });
+
   testWidgets('resuming after a paused cross-clip seek loads the new file', (
     tester,
   ) async {
@@ -536,6 +662,7 @@ void main() {
           id: _id,
           library: library,
           summaryAccess: () async => true,
+          recordingSettings: RecordingSettings(_FakeChatStore()),
         ),
       ),
     );

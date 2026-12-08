@@ -29,6 +29,7 @@ class QuickRecordingPart {
     this.audioBytes = 0,
     this.corrected,
     this.cloud,
+    this.cloudFailed = false,
     this.activity,
   });
 
@@ -40,6 +41,7 @@ class QuickRecordingPart {
   final String? transcript;
   final String? corrected;
   final String? cloud;
+  final bool cloudFailed;
   final int audioBytes;
   final List<RecordingActivity>? activity;
 
@@ -64,11 +66,13 @@ class QuickRecordingPart {
     );
   }
 
-  String? text(RecordingTextVersion version) => switch (version) {
-    RecordingTextVersion.local => transcript,
-    RecordingTextVersion.corrected => corrected ?? transcript,
-    RecordingTextVersion.cloud => cloud,
-  };
+  String? text(RecordingTextVersion version, {bool useLocalFallback = true}) =>
+      switch (version) {
+        RecordingTextVersion.local => transcript,
+        RecordingTextVersion.corrected =>
+          corrected ?? (useLocalFallback ? transcript : null),
+        RecordingTextVersion.cloud => cloud,
+      };
 
   String? textForSummary(RecordingTextVersion version) => switch (version) {
     RecordingTextVersion.local => transcript,
@@ -91,6 +95,7 @@ class QuickRecordingPart {
     transcript: text ?? transcript,
     corrected: corrected,
     cloud: cloud,
+    cloudFailed: cloudFailed,
     audioBytes: audioBytes,
     activity: spans,
   );
@@ -117,7 +122,8 @@ class QuickRecording {
   int get timelineMs => parts.isEmpty ? 0 : parts.last.endMs;
   int get audioBytes => parts.fold(0, (total, part) => total + part.audioBytes);
   bool get hasAudio => audioBytes > 0;
-  bool get hasCorrected => parts.any((part) => part.corrected?.isNotEmpty == true);
+  bool get hasCorrected =>
+      parts.any((part) => part.corrected?.isNotEmpty == true);
   bool get hasCloud => parts.any((part) => part.cloud?.isNotEmpty == true);
   int get transcribedCount =>
       parts.where((part) => part.transcript != null).length;
@@ -331,6 +337,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
             cloud: await _readText(
               File(p.join(folder.path, 'cloud-$index.txt')),
             ),
+            cloudFailed: await File(p.join(folder.path, 'cloud-failure-$index'))
+                .exists(),
             audioBytes: bytes,
             activity: _spans(activity?['spans']),
           ),
@@ -489,6 +497,15 @@ class QuickRecordingLibrary extends ChangeNotifier {
       if (!await _save(id, _editionFileName(version, part.key), part.value)) {
         break;
       }
+      if (version == RecordingTextVersion.cloud) {
+        final root = await _resolveRoot();
+        final marker = File(p.join(root.path, id, 'cloud-failure-${part.key}'));
+        try {
+          await marker.delete();
+        } on PathNotFoundException {
+          // There was no prior failure for this part.
+        }
+      }
     }
     await refresh();
   }
@@ -496,6 +513,10 @@ class QuickRecordingLibrary extends ChangeNotifier {
   Future<void> saveSummary(String id, QuickRecordingSummary summary) async {
     await _save(id, 'summary.json', jsonEncode(summary.toJson()));
     await refresh();
+  }
+
+  Future<void> saveCloudFailure(String id, int index) async {
+    if (await _save(id, 'cloud-failure-$index', '')) await refresh();
   }
 
   Future<bool> _save(String id, String name, String content) async {

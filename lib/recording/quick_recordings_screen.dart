@@ -12,6 +12,7 @@ import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_settings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_transcript_screen.dart';
 import 'package:mulit_ai_flutter/ui/ios_style.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 import 'package:share_plus/share_plus.dart';
@@ -60,6 +61,7 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
   late final QuickRecordingLibrary _library =
       widget.library ?? QuickRecordingLibrary();
   late final bool _ownsLibrary = widget.library == null;
+  DateTime? _selectedDay;
 
   @override
   void initState() {
@@ -87,6 +89,106 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
           QuickRecordingSettingsScreen(settings: widget.recordingSettings),
     ),
   );
+
+  Future<void> _pickDate(List<DateTime> days) async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final last = days.first.isAfter(today) ? days.first : today;
+    final selected = _selectedDay ?? days.first;
+    final result = await showDatePicker(
+      context: context,
+      initialDate: selected.isBefore(days.last) ? days.last : selected,
+      firstDate: days.last,
+      lastDate: selected.isAfter(last) ? selected : last,
+      helpText: T('i18n.quick_filter_date'),
+    );
+    if (mounted && result != null) setState(() => _selectedDay = result);
+  }
+
+  Widget _recordingList() {
+    final byDay = <DateTime, List<QuickRecording>>{};
+    for (final recording in _library.recordings) {
+      final day = DateUtils.dateOnly(recording.createdAt.toLocal());
+      (byDay[day] ??= []).add(recording);
+    }
+    final days = byDay.keys.toList()..sort((a, b) => b.compareTo(a));
+    final selected = _selectedDay;
+    final visible = selected == null ? days : [selected];
+    final locale = MaterialLocalizations.of(context);
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(
+                label: Text(T('i18n.quick_all_dates')),
+                selected: selected == null,
+                onSelected: (_) => setState(() => _selectedDay = null),
+              ),
+              ActionChip(
+                avatar: const Icon(CupertinoIcons.calendar, size: 16),
+                label: Text(
+                  selected == null
+                      ? T('i18n.quick_filter_date')
+                      : locale.formatMediumDate(selected),
+                ),
+                onPressed: () => _pickDate(days),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: visible.length,
+            itemBuilder: (context, index) {
+              final day = visible[index];
+              final recordings = byDay[day] ?? const <QuickRecording>[];
+              final total = recordings.fold(
+                0,
+                (sum, item) => sum + item.durationMs,
+              );
+              return IosSection(
+                title:
+                    '${locale.formatFullDate(day)} · ${F('i18n.quick_daily_stats', [recordings.length, formatRecordingDuration(total)])}',
+                children: [
+                  if (recordings.isEmpty)
+                    const IosRow(
+                      title: 'i18n.quick_date_empty',
+                      chevron: false,
+                    ),
+                  for (final item in recordings)
+                    IosRow(
+                      leading: Icon(
+                        CupertinoIcons.waveform,
+                        color: IosColors.blue,
+                      ),
+                      title: locale.formatTimeOfDay(
+                        TimeOfDay.fromDateTime(item.createdAt.toLocal()),
+                      ),
+                      subtitle:
+                          '${formatRecordingDuration(item.durationMs)} · ${_status(item)} · ${item.hasAudio ? formatRecordingBytes(item.audioBytes) : T('i18n.quick_audio_deleted_short')}',
+                      onTap: () => Navigator.push<void>(
+                        context,
+                        appPageRoute(
+                          builder: (_) => QuickRecordingDetailScreen(
+                            id: item.id,
+                            library: _library,
+                            summaryAccess: widget.summaryAccess,
+                            recordingSettings: widget.recordingSettings,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -127,35 +229,7 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
                   ),
                 ),
               )
-            : ListView(
-                children: [
-                  IosSection(
-                    children: [
-                      for (final item in _library.recordings)
-                        IosRow(
-                          leading: Icon(
-                            CupertinoIcons.waveform,
-                            color: IosColors.blue,
-                          ),
-                          title: _date(context, item.createdAt),
-                          subtitle:
-                              '${formatRecordingDuration(item.durationMs)} · ${_status(item)} · ${item.hasAudio ? formatRecordingBytes(item.audioBytes) : T('i18n.quick_audio_deleted_short')}',
-                          onTap: () => Navigator.push<void>(
-                            context,
-                            appPageRoute(
-                              builder: (_) => QuickRecordingDetailScreen(
-                                id: item.id,
-                                library: _library,
-                                summaryAccess: widget.summaryAccess,
-                                recordingSettings: widget.recordingSettings,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+            : _recordingList(),
       ),
     ),
   );
@@ -202,6 +276,9 @@ class _QuickRecordingDetailScreenState
   DateTime _lastAutoSkip = DateTime.fromMillisecondsSinceEpoch(0);
   RecordingTextVersion _version = RecordingTextVersion.local;
   bool _userPickedVersion = false;
+  Set<RecordingTextVersion> _visibleVersions = RecordingTextVersion.values
+      .toSet();
+  bool _editedVisibility = false;
   final _expandedSilence = <int>{};
   _ActiveRecordingJob? _activeJob;
   bool _preparingJob = false;
@@ -234,6 +311,7 @@ class _QuickRecordingDetailScreenState
   @override
   void initState() {
     super.initState();
+    unawaited(_loadVisibleVersions());
     final initial = widget.library.byId(widget.id);
     if (initial != null) {
       if (initial.hasCorrected) {
@@ -242,6 +320,25 @@ class _QuickRecordingDetailScreenState
         _version = RecordingTextVersion.cloud;
       }
     }
+  }
+
+  Future<void> _loadVisibleVersions() async {
+    final versions = await _settings.visibleTranscriptVersions();
+    if (mounted && !_editedVisibility) {
+      setState(() => _visibleVersions = versions);
+    }
+  }
+
+  void _toggleVersion(RecordingTextVersion version, bool show) {
+    setState(() {
+      _editedVisibility = true;
+      _visibleVersions = {
+        for (final item in _visibleVersions)
+          if (item != version) item,
+        if (show) version,
+      };
+    });
+    unawaited(_settings.saveVisibleTranscriptVersions(_visibleVersions));
   }
 
   @override
@@ -843,6 +940,8 @@ class _QuickRecordingDetailScreenState
           RecordingTextVersion.cloud,
           batch,
         ),
+        saveFailure: (index) =>
+            widget.library.saveCloudFailure(recording.id, index),
         clientFactory: widget.cloudClientFactory,
       );
       if (mounted && !_canceled) {
@@ -1075,7 +1174,6 @@ class _QuickRecordingDetailScreenState
 
   Widget _body(QuickRecording recording) {
     final activeVersion = _effectiveVersion(recording);
-    final versions = _availableVersions(recording);
     final timeline = buildQuickRecordingTimeline(recording);
     final readyText = recording.parts.any(
       (part) => part.transcript?.isNotEmpty == true,
@@ -1091,16 +1189,27 @@ class _QuickRecordingDetailScreenState
             _playerBar(recording)
           else if (recording.parts.isNotEmpty)
             _audioRemovedBanner(),
+          if (recording.parts.isNotEmpty)
+            IosRow(
+              title: T('i18n.quick_full_transcript'),
+              leading: const Icon(CupertinoIcons.doc_text),
+              onTap: () => Navigator.push<void>(
+                context,
+                appPageRoute(
+                  builder: (_) => QuickRecordingTranscriptScreen(
+                    id: recording.id,
+                    library: widget.library,
+                    initialVersion: activeVersion,
+                  ),
+                ),
+              ),
+            ),
           Expanded(
             child: ListView.builder(
               itemCount: timeline.length + 1,
               itemBuilder: (context, index) {
                 if (index != 0) {
-                  return _timelineRow(
-                    recording,
-                    timeline[index - 1],
-                    activeVersion,
-                  );
+                  return _timelineRow(recording, timeline[index - 1]);
                 }
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1142,25 +1251,26 @@ class _QuickRecordingDetailScreenState
                               T('i18n.quick_recording_transcript'),
                               style: TextStyle(color: IosColors.secondary),
                             ),
-                            if (versions.length > 1) ...[
-                              const SizedBox(height: 8),
-                              CupertinoSlidingSegmentedControl<
-                                RecordingTextVersion
-                              >(
-                                groupValue: activeVersion,
-                                children: {
-                                  for (final item in versions)
-                                    item: Text(_versionLabel(item)),
-                                },
-                                onValueChanged: (value) {
-                                  if (value == null) return;
-                                  setState(() {
-                                    _version = value;
-                                    _userPickedVersion = true;
-                                  });
-                                },
-                              ),
-                            ],
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                for (final version
+                                    in RecordingTextVersion.values)
+                                  FilterChip(
+                                    label: Text(recordingVersionLabel(version)),
+                                    selected: _visibleVersions.contains(
+                                      version,
+                                    ),
+                                    onSelected:
+                                        _visibleVersions.length == 1 &&
+                                            _visibleVersions.contains(version)
+                                        ? null
+                                        : (show) =>
+                                              _toggleVersion(version, show),
+                                  ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
@@ -1173,12 +1283,6 @@ class _QuickRecordingDetailScreenState
       ),
     );
   }
-
-  String _versionLabel(RecordingTextVersion version) => switch (version) {
-    RecordingTextVersion.local => T('i18n.quick_version_local'),
-    RecordingTextVersion.corrected => T('i18n.quick_version_corrected'),
-    RecordingTextVersion.cloud => T('i18n.quick_version_cloud'),
-  };
 
   Widget _audioRemovedBanner() => Container(
     width: double.infinity,
@@ -1451,15 +1555,12 @@ class _QuickRecordingDetailScreenState
     _voiceClient?.close();
   }
 
-  Widget _timelineRow(
-    QuickRecording recording,
-    QuickTimelineItem item,
-    RecordingTextVersion activeVersion,
-  ) => switch (item) {
-    TimelineGapItem() => _gapRow(item),
-    TimelineSilenceGroup() => _silenceGroupRow(recording, item),
-    TimelinePartItem() => _partRow(recording, item.part, activeVersion),
-  };
+  Widget _timelineRow(QuickRecording recording, QuickTimelineItem item) =>
+      switch (item) {
+        TimelineGapItem() => _gapRow(item),
+        TimelineSilenceGroup() => _silenceGroupRow(recording, item),
+        TimelinePartItem() => _partRow(recording, item.part),
+      };
 
   Widget _gapRow(TimelineGapItem gap) {
     final text = gap.missingSync
@@ -1603,8 +1704,7 @@ class _QuickRecordingDetailScreenState
               ),
             ),
             if (expanded)
-              for (final part in group.parts)
-                _partRow(recording, part, RecordingTextVersion.local),
+              for (final part in group.parts) _partRow(recording, part),
             Divider(height: .5, color: IosColors.separator),
           ],
         ),
@@ -1612,41 +1712,8 @@ class _QuickRecordingDetailScreenState
     );
   }
 
-  Widget _partRow(
-    QuickRecording recording,
-    QuickRecordingPart part,
-    RecordingTextVersion activeVersion,
-  ) {
+  Widget _partRow(QuickRecording recording, QuickRecordingPart part) {
     final isCurrent = _playingPartIndex == part.index;
-    final displayText = switch (activeVersion) {
-      RecordingTextVersion.local => part.transcript,
-      RecordingTextVersion.corrected => part.corrected ?? part.transcript,
-      RecordingTextVersion.cloud => part.cloud,
-    };
-    final fallbackFromLocal =
-        activeVersion == RecordingTextVersion.corrected &&
-        part.corrected == null &&
-        (part.transcript?.isNotEmpty ?? false);
-
-    String? statusSubtitle;
-    if (activeVersion == RecordingTextVersion.cloud && part.cloud == null) {
-      statusSubtitle = T('i18n.quick_cloud_not_transcribed');
-    } else if (part.transcript == null) {
-      statusSubtitle = T(
-        part.hasAudio
-            ? 'i18n.quick_recording_pending'
-            : 'i18n.quick_part_audio_removed_pending',
-      );
-    } else if (part.isAmbientOnly && part.transcript!.isEmpty) {
-      statusSubtitle = T('i18n.quick_timeline_ambient');
-    } else if (part.transcript!.isEmpty && (displayText?.isEmpty ?? true)) {
-      statusSubtitle = T('i18n.quick_recording_no_speech');
-    } else if (fallbackFromLocal) {
-      statusSubtitle = T('i18n.quick_version_local_badge');
-    } else if (part.isAmbientOnly) {
-      statusSubtitle = T('i18n.quick_timeline_ambient');
-    }
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: ColoredBox(
@@ -1659,7 +1726,9 @@ class _QuickRecordingDetailScreenState
             IosRow(
               title:
                   '${formatRecordingDuration(part.offsetMs)} – ${formatRecordingDuration(part.endMs)}',
-              subtitle: statusSubtitle,
+              subtitle: part.isAmbientOnly
+                  ? T('i18n.quick_timeline_ambient')
+                  : null,
               leading: part.hasAudio
                   ? Icon(
                       isCurrent && _isPlaying
@@ -1680,24 +1749,53 @@ class _QuickRecordingDetailScreenState
                   : null,
               chevron: false,
             ),
-            if (displayText?.isNotEmpty == true)
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: part.hasAudio
-                    ? () => _playPart(
-                        recording,
-                        part,
-                        respectSkipSilence: !part.isPureSilence,
-                      )
-                    : null,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(55, 0, 14, 14),
-                  child: Text(displayText!),
-                ),
-              ),
+            for (final version in RecordingTextVersion.values)
+              if (_visibleVersions.contains(version))
+                _versionRow(part, version),
             Divider(height: .5, color: IosColors.separator),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _versionRow(QuickRecordingPart part, RecordingTextVersion version) {
+    final text = part.text(version, useLocalFallback: false);
+    final failed = version == RecordingTextVersion.cloud && part.cloudFailed;
+    final status = switch (version) {
+      RecordingTextVersion.local when text == null =>
+        part.hasAudio
+            ? 'i18n.quick_recording_pending'
+            : 'i18n.quick_part_audio_removed_pending',
+      RecordingTextVersion.corrected when text == null =>
+        'i18n.quick_correction_pending',
+      RecordingTextVersion.cloud when text == null =>
+        'i18n.quick_cloud_not_transcribed',
+      _ => 'i18n.quick_recording_no_speech',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(55, 0, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            recordingVersionLabel(version),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: IosColors.secondary,
+            ),
+          ),
+          if (failed)
+            Text(
+              T('i18n.quick_cloud_clip_failed'),
+              style: const TextStyle(color: CupertinoColors.systemRed),
+            ),
+          if (text?.trim().isNotEmpty == true)
+            Text(text!)
+          else if (!failed)
+            Text(T(status), style: TextStyle(color: IosColors.secondary)),
+        ],
       ),
     );
   }

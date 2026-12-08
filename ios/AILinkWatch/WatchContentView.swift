@@ -6,7 +6,6 @@ struct WatchContentView: View {
   @ObservedObject private var purchases = ApplePurchaseStore.shared
   @Environment(\.scenePhase) private var scenePhase
   @State private var page = 0
-  @State private var pendingRecordingAction: WatchRecordingShortcut.Action?
   @AppStorage("watchGestureGuideSeen") private var guideSeen = false
   @AppStorage("watchSimpleRecording") private var simpleRecording = false
   @GestureState private var holdingChat = false
@@ -43,7 +42,6 @@ struct WatchContentView: View {
         session.refreshPhoneSettings()
         session.refreshPurchases()
         session.quickRecording.returnedToForeground()
-        runRecordingAction()
         Task { await purchases.refresh() }
       }
       else { session.cancelRecording() }
@@ -57,7 +55,6 @@ struct WatchContentView: View {
     .onAppear {
       session.refreshPhoneSettings()
       session.quickRecording.publishShortcut()
-      runRecordingAction()
     }
     .alert(label("清除手表数据？", "Clear watch data?"), isPresented: $confirmClear) {
       Button(label("清除", "Clear"), role: .destructive) { session.clearLocalData() }
@@ -68,12 +65,9 @@ struct WatchContentView: View {
     }
     .onOpenURL { url in
       if WatchChatShortcut.opensChat(url) {
-        pendingRecordingAction = nil
         page = 0
-      } else if let action = WatchRecordingShortcut.action(url) {
+      } else if WatchRecordingShortcut.opensRecording(url) {
         page = 2
-        pendingRecordingAction = action
-        runRecordingAction()
       }
     }
     .onChange(of: page) { _, value in
@@ -86,23 +80,6 @@ struct WatchContentView: View {
         session.cancelRecording()
         recordingPressStarted = false
       }
-    }
-  }
-
-  private func runRecordingAction() {
-    guard scenePhase == .active, page == 2, let action = pendingRecordingAction else { return }
-    pendingRecordingAction = nil
-    let quick = session.quickRecording
-    guard !quick.requesting else { return }
-    switch action {
-    case .toggle:
-      if quick.state == nil { session.toggleQuickRecording() }
-      else { quick.finish() }
-    case .start:
-      if quick.state == nil { session.toggleQuickRecording() }
-    case .finish(let id):
-      if quick.state?.id == id.uuidString { quick.finish() }
-    case .open: break
     }
   }
 

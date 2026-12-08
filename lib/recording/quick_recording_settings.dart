@@ -5,6 +5,7 @@ import 'package:mulit_ai_flutter/chat/model_picker.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/core/storefront_policy.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/ui/ios_style.dart';
 
 String recordingCloudVoiceLabel(VoiceProviderConfig voice) =>
@@ -19,6 +20,7 @@ class RecordingSettings {
 
   final ChatStore store;
   static const cloudKey = 'quick_recording_cloud_voice';
+  static const _visibleVersionsKey = 'quick_recording_visible_versions';
   static String modelKey(RecordingTask task) =>
       'quick_recording_model_${task.name}';
 
@@ -80,6 +82,22 @@ class RecordingSettings {
   Future<void> saveCloudVoice(VoiceProviderConfig? choice) => choice == null
       ? store.deleteSetting(cloudKey)
       : store.saveSetting(cloudKey, choice.id);
+
+  Future<Set<RecordingTextVersion>> visibleTranscriptVersions() async {
+    final value = await store.setting(_visibleVersionsKey);
+    final names = value?.split(',');
+    final versions = RecordingTextVersion.values
+        .where((version) => names?.contains(version.name) ?? true)
+        .toSet();
+    return versions.isEmpty ? RecordingTextVersion.values.toSet() : versions;
+  }
+
+  Future<void> saveVisibleTranscriptVersions(
+    Set<RecordingTextVersion> versions,
+  ) => store.saveSetting(
+    _visibleVersionsKey,
+    versions.map((version) => version.name).join(','),
+  );
 }
 
 class QuickRecordingSettingsScreen extends StatefulWidget {
@@ -286,10 +304,8 @@ Future<RecordingCloudVoiceChoice?> chooseRecordingCloudVoice(
         ),
       for (final voice in services)
         CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(
-            context,
-            RecordingCloudVoiceChoice.selected(voice),
-          ),
+          onPressed: () =>
+              Navigator.pop(context, RecordingCloudVoiceChoice.selected(voice)),
           child: Text(recordingCloudVoiceLabel(voice)),
         ),
     ],

@@ -252,6 +252,7 @@ Future<void> cloudTranscribeQuickRecording({
   required void Function(VoiceClient? client) clientChanged,
   required void Function(int completed, int total) onProgress,
   required Future<void> Function(Map<int, String>) save,
+  Future<void> Function(int index)? saveFailure,
   VoiceClient Function(VoiceProviderConfig voice, String apiKey)? clientFactory,
 }) async {
   final targets = parts
@@ -264,26 +265,27 @@ Future<void> cloudTranscribeQuickRecording({
   onProgress(0, targets.length);
   for (final part in targets) {
     if (canceled()) throw ApiException(T('i18n.reply_stopped'));
-    final pcm = await loadPcm(part.index);
-    if (canceled()) throw ApiException(T('i18n.reply_stopped'));
-    if (pcm == null || pcm.isEmpty) {
-      throw VoiceException(T('i18n.no_audio_captured_check'));
-    }
-    final wav = pcm16VoiceWav(pcm);
-    final client = (clientFactory ?? VoiceClient.new)(voice, apiKey);
-    clientChanged(client);
     late String text;
     try {
-      text = await client.transcribe(wav);
-    } on VoiceException catch (error) {
-      if (error.message == T('i18n.no_usable_speech_was_detected')) {
-        text = '';
-      } else {
-        rethrow;
+      final pcm = await loadPcm(part.index);
+      if (canceled()) throw ApiException(T('i18n.reply_stopped'));
+      if (pcm == null || pcm.isEmpty) {
+        throw VoiceException(T('i18n.no_audio_captured_check'));
       }
-    } finally {
-      clientChanged(null);
-      client.close();
+      final client = (clientFactory ?? VoiceClient.new)(voice, apiKey);
+      clientChanged(client);
+      try {
+        text = await client.transcribe(pcm16VoiceWav(pcm));
+      } on VoiceException catch (error) {
+        if (error.message != T('i18n.no_usable_speech_was_detected')) rethrow;
+        text = '';
+      } finally {
+        clientChanged(null);
+        client.close();
+      }
+    } on Exception {
+      if (!canceled()) await saveFailure?.call(part.index);
+      rethrow;
     }
     if (canceled()) throw ApiException(T('i18n.reply_stopped'));
     await save({part.index: text});

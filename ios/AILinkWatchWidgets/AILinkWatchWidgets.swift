@@ -110,7 +110,7 @@ private struct RecordingLauncherEntry: TimelineEntry {
 
 private struct RecordingLauncherProvider: TimelineProvider {
   func placeholder(in context: Context) -> RecordingLauncherEntry {
-    RecordingLauncherEntry(date: .now, snapshot: .init(language: "zh"))
+    RecordingLauncherEntry(date: .now, snapshot: .init(language: "zh", recording: false))
   }
 
   func getSnapshot(in context: Context, completion: @escaping (RecordingLauncherEntry) -> Void) {
@@ -124,30 +124,36 @@ private struct RecordingLauncherProvider: TimelineProvider {
   private var entry: RecordingLauncherEntry {
     let snapshot = WatchComplicationStore()
       .load(WatchRecordingShortcut.Snapshot.self, account: WatchRecordingShortcut.account)
-      ?? .init(language: "zh")
+      ?? .init(language: "zh", recording: false)
     return RecordingLauncherEntry(date: .now, snapshot: snapshot)
   }
 }
 
 private struct RecordingLauncherView: View {
   @Environment(\.widgetFamily) private var family
+  @Environment(\.widgetRenderingMode) private var renderingMode
   let snapshot: WatchRecordingShortcut.Snapshot
 
   var body: some View {
-    let title = snapshot.language == "en" ? "Quick Recording" : "随手录音"
-    let symbol = "waveform"
+    let chinese = snapshot.language != "en"
+    let title = snapshot.recording
+      ? (chinese ? "录音中" : "Recording")
+      : (chinese ? "随手录音" : "Quick Recording")
+    let symbol = snapshot.recording ? "record.circle.fill" : "waveform"
+    let color = snapshot.recording && renderingMode == .fullColor ? Color.red : Color.primary
     Group {
       if family == .accessoryCircular {
         ZStack {
           AccessoryWidgetBackground()
-          Image(systemName: symbol).font(.title3).widgetAccentable()
+          Image(systemName: symbol).font(.title3).foregroundStyle(color).widgetAccentable()
         }
       } else {
         Label(title, systemImage: symbol)
           .lineLimit(1).minimumScaleFactor(0.7)
+          .foregroundStyle(color)
       }
     }
-    .widgetURL(WatchRecordingShortcut.toggleURL)
+    .widgetURL(WatchRecordingShortcut.recordingURL)
     .containerBackground(.fill.tertiary, for: .widget)
     .accessibilityLabel(title)
   }
@@ -159,7 +165,7 @@ private struct AILinkRecordingWidget: Widget {
       RecordingLauncherView(snapshot: entry.snapshot)
     }
     .configurationDisplayName("随手录音")
-    .description("打开 AI Link 随手录音，开始或结束当前录音。")
+    .description("打开 AI Link 随手录音并查看当前状态。")
     .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
   }
 }
