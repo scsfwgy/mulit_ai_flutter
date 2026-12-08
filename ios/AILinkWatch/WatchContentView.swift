@@ -24,7 +24,7 @@ struct WatchContentView: View {
         .allowsHitTesting(page == 0 && guideSeen)
         .accessibilityHidden(page != 0 || !guideSeen)
       if page == 1 { settingsPage }
-      else if page == 2 { quickRecordingPage }
+      else if page == 2 { quickRecordingScreen }
       else if !guideSeen { introduction }
     }
     .safeAreaInset(edge: .top, spacing: 4) {
@@ -45,6 +45,7 @@ struct WatchContentView: View {
         Task { await purchases.refresh() }
       }
       else { session.cancelRecording() }
+      if phase == .background { session.quickRecording.cancelPendingStart() }
     }
     .alert(label("需要配置服务", "Services required"), isPresented: $session.configurationPrompt) {
       Button(label("查看设置", "View settings")) { page = 1 }
@@ -72,6 +73,7 @@ struct WatchContentView: View {
     }
     .onChange(of: page) { _, value in
       if value != 0 { session.cancelRecording() }
+      if value != 2 { session.quickRecording.cancelPendingStart() }
     }
     .sheet(isPresented: $choosingSystemVoice) { systemVoiceSheet }
     .onChange(of: holdingChat) { _, holding in
@@ -83,23 +85,48 @@ struct WatchContentView: View {
     }
   }
 
+  private var quickRecordingScreen: some View {
+    let quick = session.quickRecording
+    return Group {
+      if quick.animatingStart {
+        if scenePhase == .active {
+          QuickRecordingLaunch(title: label("正在开启录音", "Starting recording")) {
+            quick.finishStartAnimation()
+          }
+        } else {
+          Color.black.ignoresSafeArea()
+        }
+      } else {
+        quickRecordingPage
+      }
+    }
+    .transition(.identity)
+    .transaction { transaction in
+      // The recording controls and the previous page must never crossfade.
+      transaction.animation = nil
+      transaction.disablesAnimations = true
+    }
+  }
+
   private var quickRecordingPage: some View {
     let quick = session.quickRecording
     return ScrollView {
-      VStack(spacing: 9) {
+      VStack(spacing: quick.state == nil ? 9 : 5) {
         Text(label("随手录音", "Quick Recording")).font(.headline)
         if quick.state != nil {
-          TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            let seconds = quick.elapsed(at: timeline.date)
-            Text("\(seconds / 60):\(String(format: "%02d", seconds % 60))")
-              .font(.title2).monospacedDigit()
-              .foregroundStyle(quick.isRecording ? .red : .primary)
-              .accessibilityLabel(label("已录时长", "Recorded duration"))
+          VStack(spacing: 3) {
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+              let seconds = quick.elapsed(at: timeline.date)
+              Text("\(seconds / 60):\(String(format: "%02d", seconds % 60))")
+                .font(.title2).monospacedDigit()
+                .foregroundStyle(quick.isRecording ? .red : .primary)
+                .accessibilityLabel(label("已录时长", "Recorded duration"))
+            }
+            Text(quick.isRecording ? label("正在录音", "Recording")
+                 : quick.state?.phase == .interrupted ? label("已中断", "Interrupted")
+                 : label("已暂停", "Paused"))
+              .font(.caption2)
           }
-          Text(quick.isRecording ? label("正在录音", "Recording")
-               : quick.state?.phase == .interrupted ? label("已中断", "Interrupted")
-               : label("已暂停", "Paused"))
-            .font(.caption2)
         }
         if quick.requesting {
           ProgressView(label("等待麦克风授权", "Waiting for microphone access")).font(.caption2)
@@ -530,4 +557,65 @@ struct WatchContentView: View {
       .background(selected ? color.opacity(0.15) : .clear, in: Capsule())
   }
 
+}
+
+private struct QuickRecordingLaunch: View {
+  let title: String
+  let onFinished: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var beganAt = Date.now
+  private let duration: TimeInterval = 0.55
+  private let highlight = Color(red: 1, green: 0.28, blue: 0.37)
+
+  var body: some View {
+    GeometryReader { geometry in
+      let width = min(geometry.size.width, geometry.size.height)
+      let diameter = min(width * 0.36, 74)
+      TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
+        let progress = reduceMotion ? 1 : min(1, max(0, timeline.date.timeIntervalSince(beganAt) / duration))
+        let expansion = 1 - pow(1 - progress, 3)
+        ZStack {
+          Color.black
+          RadialGradient(colors: [highlight.opacity(0.14 + 0.12 * (1 - progress)), .black],
+                         center: .center, startRadius: 0, endRadius: width * 0.62)
+          if !reduceMotion {
+            Circle()
+              .strokeBorder(highlight.opacity(0.6 * (1 - progress)), lineWidth: 1.5)
+              .frame(width: diameter + width * expansion, height: diameter + width * expansion)
+            Circle()
+              .strokeBorder(highlight.opacity(0.38 * (1 - progress)), lineWidth: 1)
+              .frame(width: diameter + width * expansion * 0.62,
+                     height: diameter + width * expansion * 0.62)
+          }
+          VStack(spacing: 10) {
+            Image(systemName: "mic.fill")
+              .font(.system(size: diameter * 0.43, weight: .semibold))
+              .foregroundStyle(.white)
+              .frame(width: diameter, height: diameter)
+              .background(
+                LinearGradient(colors: [highlight, Color(red: 0.67, green: 0.02, blue: 0.14)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle()
+              )
+              .overlay(Circle().strokeBorder(.white.opacity(0.2)))
+              .scaleEffect(0.86 + 0.14 * expansion)
+            Text(title)
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(.white.opacity(0.86))
+          }
+        }
+        .frame(width: geometry.size.width, height: geometry.size.height)
+        .clipped()
+      }
+    }
+    .ignoresSafeArea()
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(title)
+    .task {
+      beganAt = .now
+      do { try await Task.sleep(for: .seconds(reduceMotion ? 0.12 : duration)) }
+      catch { return }
+      guard !Task.isCancelled else { return }
+      onFinished()
+    }
+  }
 }

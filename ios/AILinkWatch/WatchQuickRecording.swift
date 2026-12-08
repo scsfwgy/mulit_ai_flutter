@@ -115,7 +115,11 @@ final class WatchQuickRecording: ObservableObject {
       if oldValue?.phase != state?.phase { publishShortcut() }
     }
   }
-  @Published private(set) var requesting = false
+  private enum Startup: Equatable {
+    case idle, requesting(UUID), animating
+  }
+
+  @Published private var startup = Startup.idle
   @Published private(set) var storageError = false
   @Published private(set) var permissionDenied = false
   private var engine: AVAudioEngine?
@@ -128,7 +132,13 @@ final class WatchQuickRecording: ObservableObject {
   private var retry: Task<Void, Never>?
   private var lastSentStates: [String: Int] = [:]
 
-  var ownsMicrophone: Bool { requesting || engine != nil }
+  var requesting: Bool {
+    if case .requesting = startup { return true }
+    return false
+  }
+
+  var animatingStart: Bool { startup == .animating }
+  var ownsMicrophone: Bool { startup != .idle || engine != nil }
   var isRecording: Bool { state?.phase == .recording && engine != nil }
   func elapsed(at date: Date) -> Int {
     Int(elapsedBeforeStart + (startedAt.map { max(0, date.timeIntervalSince($0)) } ?? 0))
@@ -174,18 +184,48 @@ final class WatchQuickRecording: ObservableObject {
 
   func toggle() {
     if isRecording { pause(); return }
-    guard !requesting else { return }
-    requesting = true
+    guard !ownsMicrophone else { return }
     storageError = false
     permissionDenied = false
-    AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-      Task { @MainActor in
-        guard let self, self.requesting else { return }
-        self.requesting = false
-        if granted { self.start() }
-        else { self.permissionDenied = true }
+    switch AVAudioApplication.shared.recordPermission {
+    case .granted:
+      beginAuthorizedStart()
+    case .denied:
+      permissionDenied = true
+    default:
+      let request = UUID()
+      startup = .requesting(request)
+      AVAudioApplication.requestRecordPermission { [weak self] granted in
+        Task { @MainActor in
+          guard let self, self.startup == .requesting(request) else { return }
+          if granted {
+            self.beginAuthorizedStart()
+          } else {
+            self.permissionDenied = true
+            self.startup = .idle
+          }
+        }
       }
     }
+  }
+
+  private func beginAuthorizedStart() {
+    if state == nil {
+      startup = .animating
+    } else {
+      start()
+      startup = .idle
+    }
+  }
+
+  func finishStartAnimation() {
+    guard animatingStart else { return }
+    start()
+    startup = .idle
+  }
+
+  func cancelPendingStart() {
+    if startup != .idle { startup = .idle }
   }
 
   private func start() {
@@ -282,7 +322,7 @@ final class WatchQuickRecording: ObservableObject {
   }
 
   func clear() {
-    requesting = false
+    cancelPendingStart()
     pause()
     retry?.cancel()
     retry = nil
