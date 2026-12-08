@@ -60,6 +60,22 @@ Future<T?> showAppModalPopup<T>({
   );
 }
 
+void showIosNotice(BuildContext context, String message) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(
+        T(message),
+        textAlign: TextAlign.center,
+        style: TextStyle(color: IosColors.background),
+      ),
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: IosColors.label,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      duration: const Duration(seconds: 2),
+    ),
+  );
+}
+
 abstract final class IosColors {
   static bool get _dark => AppPreferences.instance.dark;
   static bool get wechat => AppPreferences.instance.skin == AppSkin.wechat;
@@ -180,26 +196,94 @@ class IosNavButton extends StatelessWidget {
     required this.icon,
     required this.onPressed,
     this.label,
+    this.tooltip,
   });
 
   final IconData icon;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final String? label;
+  final String? tooltip;
 
   @override
-  Widget build(BuildContext context) => CupertinoButton(
-    padding: const EdgeInsets.symmetric(horizontal: 14),
-    minimumSize: const Size(44, 44),
-    onPressed: onPressed,
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 23, color: IosColors.blue),
-        if (label != null) ...[
-          const SizedBox(width: 3),
-          Text(label!, style: TextStyle(color: IosColors.blue, fontSize: 16)),
+  Widget build(BuildContext context) {
+    final color = onPressed == null ? IosColors.secondary : IosColors.blue;
+    final button = CupertinoButton(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      minimumSize: const Size(44, 44),
+      onPressed: onPressed,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 23, color: color),
+          if (label != null) ...[
+            const SizedBox(width: 3),
+            Text(label!, style: TextStyle(color: color, fontSize: 16)),
+          ],
         ],
-      ],
+      ),
+    );
+    return tooltip == null
+        ? button
+        : Tooltip(message: T(tooltip!), child: button);
+  }
+}
+
+class IosSlider extends StatelessWidget {
+  const IosSlider({
+    super.key,
+    required this.value,
+    required this.max,
+    required this.onChanged,
+    required this.label,
+    this.divisions,
+    this.onChangeStart,
+    this.onChangeEnd,
+  });
+
+  final double value;
+  final double max;
+  final int? divisions;
+  final String label;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeStart;
+  final ValueChanged<double>? onChangeEnd;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    excludeFromSemantics: true,
+    onTapUp: (details) {
+      // Match the Cupertino slider's track and thumb spacing.
+      const inset = 22.0;
+      final width = math.max(1.0, context.size!.width - inset * 2);
+      final fraction = ((details.localPosition.dx - inset) / width).clamp(
+        0.0,
+        1.0,
+      );
+      final position = Directionality.of(context) == TextDirection.rtl
+          ? 1 - fraction
+          : fraction;
+      final steps = divisions;
+      final next =
+          max * (steps == null ? position : (position * steps).round() / steps);
+      onChangeStart?.call(value);
+      onChanged(next);
+      onChangeEnd?.call(next);
+    },
+    child: SizedBox(
+      width: double.infinity,
+      child: Semantics(
+        label: T(label),
+        child: CupertinoSlider(
+          value: value,
+          max: max,
+          divisions: divisions,
+          activeColor: IosColors.blue,
+          onChanged: onChanged,
+          onChangeStart: onChangeStart,
+          onChangeEnd: onChangeEnd,
+        ),
+      ),
     ),
   );
 }

@@ -481,9 +481,14 @@ void main() {
       // Confirming uploads and switches to cloud transcript view.
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
-      final range = tester.widget<RangeSlider>(find.byType(RangeSlider));
-      expect(range.divisions, 2);
-      range.onChanged!(const RangeValues(1, 2));
+      final sliders = find.descendant(
+        of: find.byType(CupertinoAlertDialog),
+        matching: find.byType(CupertinoSlider),
+      );
+      expect(sliders, findsNWidgets(2));
+      final start = tester.widget<CupertinoSlider>(sliders.first);
+      expect(start.divisions, 2);
+      start.onChanged!(1);
       await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写').last);
       await tester.pumpAndSettle();
@@ -568,20 +573,41 @@ void main() {
     ));
     expect(find.textContaining('2 次 · 共 1:20'), findsOneWidget);
     expect(find.textContaining('1 次 · 共 0:25'), findsOneWidget);
-    await tester.tap(find.text('筛选日期'));
+    expect(find.text('筛选日期'), findsNothing);
+    await tester.tap(find.text('全部日期'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('7'));
-    await tester.tap(find.text('OK'));
+    final picker = find.byType(CupertinoDatePicker);
+    expect(picker, findsOneWidget);
+    tester.widget<CupertinoDatePicker>(picker).onDateTimeChanged(DateTime(2026, 12, 7));
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 次 · 共 1:20'), findsOneWidget);
+
+    await tester.tap(find.text('全部日期'));
+    await tester.pumpAndSettle();
+    tester.widget<CupertinoDatePicker>(picker).onDateTimeChanged(DateTime(2026, 12, 7));
+    await tester.tap(find.text('确定'));
     await tester.pumpAndSettle();
     expect(find.textContaining('2 次 · 共 1:20'), findsNothing);
     expect(find.textContaining('1 次 · 共 0:25'), findsOneWidget);
+
+    await tester.tap(find.byIcon(CupertinoIcons.calendar));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部日期'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 次 · 共 1:20'), findsOneWidget);
+    await tester.tap(find.text('全部日期'));
+    await tester.pumpAndSettle();
+    tester.widget<CupertinoDatePicker>(picker).onDateTimeChanged(DateTime(2026, 12, 7));
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.byIcon(CupertinoIcons.waveform));
     await tester.pumpAndSettle();
     expect(find.text('原始内容'), findsOneWidget);
     expect(find.text('校验内容'), findsOneWidget);
     expect(find.text('云端转写失败'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilterChip, '云端转写'));
+    await tester.tap(find.widgetWithText(CupertinoButton, '云端转写'));
     await tester.pumpAndSettle();
     expect(find.text('云端转写失败'), findsNothing);
     expect(await RecordingSettings(store).visibleTranscriptVersions(), {
@@ -673,7 +699,7 @@ void main() {
     await tester.tap(find.byIcon(CupertinoIcons.pause_circle_fill));
     await tester.pumpAndSettle();
 
-    final slider = tester.widget<Slider>(find.byType(Slider));
+    final slider = tester.widget<CupertinoSlider>(find.byType(CupertinoSlider));
     slider.onChangeStart!(0);
     slider.onChanged!(30000);
     slider.onChangeEnd!(30000);
@@ -683,6 +709,21 @@ void main() {
     await tester.pump();
     expect(sources, ['/part-0.m4a', '/part-1.m4a']);
     expect(seeks, [5000]);
+    await tester.tap(find.byIcon(CupertinoIcons.pause_circle_fill));
+    await tester.pumpAndSettle();
+
+    final track = tester.getRect(find.byType(CupertinoSlider));
+    await tester.tapAt(Offset(
+      track.left + 22 + (track.width - 44) * .1,
+      track.center.dy,
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.play_circle_fill));
+    await tester.pump();
+    await tester.pump();
+    expect(sources, ['/part-0.m4a', '/part-1.m4a', '/part-0.m4a']);
+    expect(seeks, [5000, 5000]);
+
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
     for (final channel in [player, global, globalEvents, playerEvents]) {

@@ -36,8 +36,7 @@ class _QuickRecordingTranscriptScreenState
   Future<void> _copy(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(T('i18n.copied'))));
+    showIosNotice(context, 'i18n.copied');
   }
 
   @override
@@ -59,9 +58,9 @@ class _QuickRecordingTranscriptScreenState
             onPressed: () => Navigator.pop(context),
           ),
           actions: [
-            IconButton(
-              tooltip: T('i18n.quick_copy_full_text'),
-              icon: const Icon(CupertinoIcons.doc_on_doc),
+            IosNavButton(
+              tooltip: 'i18n.quick_copy_full_text',
+              icon: CupertinoIcons.doc_on_doc,
               onPressed: transcript.isEmpty ? null : () => _copy(transcript),
             ),
           ],

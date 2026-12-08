@@ -94,14 +94,75 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
     final today = DateUtils.dateOnly(DateTime.now());
     final last = days.first.isAfter(today) ? days.first : today;
     final selected = _selectedDay ?? days.first;
-    final result = await showDatePicker(
+    final first = days.last;
+    final maximum = selected.isAfter(last) ? selected : last;
+    var draft = selected.isBefore(first) ? first : selected;
+    final result = await showAppModalPopup<({DateTime? day})>(
       context: context,
-      initialDate: selected.isBefore(days.last) ? days.last : selected,
-      firstDate: days.last,
-      lastDate: selected.isAfter(last) ? selected : last,
-      helpText: T('i18n.quick_filter_date'),
+      builder: (sheet) => CupertinoPopupSurface(
+        child: ColoredBox(
+          color: IosColors.surface,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    CupertinoButton(
+                      onPressed: () => Navigator.pop(sheet),
+                      child: Text(T('i18n.cancel')),
+                    ),
+                    Expanded(
+                      child: Text(
+                        T('i18n.quick_filter_date'),
+                        textAlign: TextAlign.center,
+                        style: CupertinoTheme.of(sheet)
+                            .textTheme
+                            .navTitleTextStyle
+                            .copyWith(
+                              inherit: false,
+                              color: IosColors.label,
+                              decoration: TextDecoration.none,
+                            ),
+                      ),
+                    ),
+                    CupertinoButton(
+                      onPressed: () => Navigator.pop(sheet, (day: draft)),
+                      child: Text(T('i18n.confirm')),
+                    ),
+                  ],
+                ),
+                Divider(height: .5, color: IosColors.separator),
+                SizedBox(
+                  height: (MediaQuery.sizeOf(sheet).height * .5)
+                      .clamp(120.0, 216.0)
+                      .toDouble(),
+                  child: CupertinoDatePicker(
+                    mode: CupertinoDatePickerMode.date,
+                    initialDateTime: draft,
+                    minimumDate: first,
+                    maximumDate: maximum,
+                    minimumYear: first.year,
+                    maximumYear: maximum.year,
+                    onDateTimeChanged: (date) =>
+                        draft = DateUtils.dateOnly(date),
+                  ),
+                ),
+                if (_selectedDay != null) ...[
+                  Divider(height: .5, color: IosColors.separator),
+                  CupertinoButton(
+                    onPressed: () => Navigator.pop(sheet, (day: null)),
+                    child: Text(T('i18n.quick_all_dates')),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
-    if (mounted && result != null) setState(() => _selectedDay = result);
+    if (mounted && result != null) setState(() => _selectedDay = result.day);
   }
 
   Widget _recordingList() {
@@ -117,26 +178,51 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Wrap(
-            spacing: 8,
-            children: [
-              ChoiceChip(
-                label: Text(T('i18n.quick_all_dates')),
-                selected: selected == null,
-                onSelected: (_) => setState(() => _selectedDay = null),
-              ),
-              ActionChip(
-                avatar: const Icon(CupertinoIcons.calendar, size: 16),
-                label: Text(
-                  selected == null
-                      ? T('i18n.quick_filter_date')
-                      : locale.formatMediumDate(selected),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Semantics(
+              hint: T('i18n.quick_filter_date'),
+              child: CupertinoButton(
+                color: IosColors.surface,
+                borderRadius: BorderRadius.circular(12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
                 ),
+                minimumSize: const Size(44, 44),
                 onPressed: () => _pickDate(days),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      CupertinoIcons.calendar,
+                      size: 17,
+                      color: IosColors.blue,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        selected == null
+                            ? T('i18n.quick_all_dates')
+                            : locale.formatMediumDate(selected),
+                        style: TextStyle(
+                          color: IosColors.label,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      CupertinoIcons.chevron_down,
+                      size: 11,
+                      color: IosColors.secondary,
+                    ),
+                  ],
+                ),
               ),
-            ],
+            ),
           ),
         ),
         Expanded(
@@ -202,10 +288,10 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
           onPressed: () => Navigator.pop(context),
         ),
         actions: [
-          IconButton(
+          IosNavButton(
             onPressed: _openSettings,
-            icon: const Icon(CupertinoIcons.gear),
-            tooltip: T('i18n.quick_recording_settings'),
+            icon: CupertinoIcons.gear,
+            tooltip: 'i18n.quick_recording_settings',
           ),
         ],
       ),
@@ -583,31 +669,49 @@ class _QuickRecordingDetailScreenState
             children: [
               Text(description),
               const SizedBox(height: 8),
-              Text(
-                '${_clipTime(selectedTimes().start.round())} – '
-                '${_clipTime(selectedTimes().end.round())}',
-              ),
               if (wholeClips?.length != 1)
-                Material(
-                  type: MaterialType.transparency,
-                  child: RangeSlider(
-                    min: 0,
-                    max: maxValue,
-                    divisions: wholeClips?.length,
-                    values: selection,
-                    semanticFormatterCallback: (value) {
-                      if (wholeClips == null) {
-                        return formatRecordingDuration(value.round());
-                      }
-                      final boundary = value.round();
-                      return _clipTime(
-                        boundary == wholeClips.length
-                            ? wholeClips.last.endMs
-                            : wholeClips[boundary].offsetMs,
-                      );
-                    },
-                    onChanged: (value) => setDialog(() => selection = value),
+                for (final start in [true, false]) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        T(
+                          start
+                              ? 'i18n.quick_range_start'
+                              : 'i18n.quick_range_end',
+                        ),
+                      ),
+                      Text(
+                        _clipTime(
+                          (start ? selectedTimes().start : selectedTimes().end)
+                              .round(),
+                        ),
+                      ),
+                    ],
                   ),
+                  IosSlider(
+                    label: start
+                        ? 'i18n.quick_range_start'
+                        : 'i18n.quick_range_end',
+                    max: maxValue,
+                    value: start ? selection.start : selection.end,
+                    divisions: wholeClips?.length,
+                    onChanged: (value) => setDialog(() {
+                      selection = start
+                          ? RangeValues(
+                              value.clamp(0.0, selection.end),
+                              selection.end,
+                            )
+                          : RangeValues(
+                              selection.start,
+                              value.clamp(selection.start, maxValue),
+                            );
+                    }),
+                  ),
+                ]
+              else
+                Text(
+                  '${_clipTime(selectedTimes().start.round())} – ${_clipTime(selectedTimes().end.round())}',
                 ),
             ],
           ),
@@ -1157,13 +1261,13 @@ class _QuickRecordingDetailScreenState
           ),
           actions: [
             if (recording != null)
-              IconButton(
+              IosNavButton(
                 key: _moreKey,
                 onPressed: _activeJob != null || _preparingJob || _exporting
                     ? null
                     : () => _showMoreMenu(recording),
-                icon: const Icon(CupertinoIcons.ellipsis_circle),
-                tooltip: T('i18n.quick_more_actions'),
+                icon: CupertinoIcons.ellipsis_circle,
+                tooltip: 'i18n.quick_more_actions',
               ),
           ],
         ),
@@ -1257,18 +1361,7 @@ class _QuickRecordingDetailScreenState
                               children: [
                                 for (final version
                                     in RecordingTextVersion.values)
-                                  FilterChip(
-                                    label: Text(recordingVersionLabel(version)),
-                                    selected: _visibleVersions.contains(
-                                      version,
-                                    ),
-                                    onSelected:
-                                        _visibleVersions.length == 1 &&
-                                            _visibleVersions.contains(version)
-                                        ? null
-                                        : (show) =>
-                                              _toggleVersion(version, show),
-                                  ),
+                                  _versionToggle(version),
                               ],
                             ),
                           ],
@@ -1280,6 +1373,41 @@ class _QuickRecordingDetailScreenState
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _versionToggle(RecordingTextVersion version) {
+    final selected = _visibleVersions.contains(version);
+    return Semantics(
+      selected: selected,
+      child: CupertinoButton(
+        minimumSize: const Size(44, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        color: selected
+            ? IosColors.blue.withValues(alpha: .14)
+            : IosColors.surface,
+        disabledColor: IosColors.blue.withValues(alpha: .14),
+        borderRadius: BorderRadius.circular(12),
+        onPressed: selected && _visibleVersions.length == 1
+            ? null
+            : () => _toggleVersion(version, !selected),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (selected) ...[
+              Icon(CupertinoIcons.check_mark, size: 12, color: IosColors.blue),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              recordingVersionLabel(version),
+              style: TextStyle(
+                color: selected ? IosColors.blue : IosColors.secondary,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1381,32 +1509,22 @@ class _QuickRecordingDetailScreenState
                 ),
               ),
             ),
-            Material(
-              type: MaterialType.transparency,
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 3,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 6,
-                  ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 12,
-                  ),
-                ),
-                child: Slider(
-                  min: 0,
-                  max: totalMs.toDouble(),
-                  value: currentMs.toDouble(),
-                  onChangeStart: (_) => _isSeekingSlider = true,
-                  onChanged: (value) {
-                    setState(() => _playheadMs = value.round());
-                  },
-                  onChangeEnd: (value) {
-                    _isSeekingSlider = false;
-                    unawaited(_seekToTimeline(recording, value.round()));
-                  },
-                ),
-              ),
+            IosSlider(
+              label: 'i18n.quick_playback_position',
+              max: totalMs.toDouble(),
+              value: currentMs.toDouble(),
+              onChangeStart: (_) => _isSeekingSlider = true,
+              onChanged: (value) {
+                if (_isSeekingSlider) {
+                  setState(() => _playheadMs = value.round());
+                } else {
+                  unawaited(_seekToTimeline(recording, value.round()));
+                }
+              },
+              onChangeEnd: (value) {
+                _isSeekingSlider = false;
+                unawaited(_seekToTimeline(recording, value.round()));
+              },
             ),
           ],
         ],
@@ -1632,7 +1750,8 @@ class _QuickRecordingDetailScreenState
         color: IosColors.background,
         child: Column(
           children: [
-            InkWell(
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: () => setState(() {
                 if (expanded) {
                   _expandedSilence.remove(firstIndex);

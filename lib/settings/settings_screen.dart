@@ -730,9 +730,7 @@ class _AboutScreenState extends State<AboutScreen> {
       // Keep unavailable browsers from surfacing as unhandled platform errors.
     }
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(T('i18n.could_not_open_a_browser'))),
-      );
+      showIosNotice(context, 'i18n.could_not_open_a_browser');
     }
   }
 
@@ -745,9 +743,7 @@ class _AboutScreenState extends State<AboutScreen> {
     }
     await Clipboard.setData(const ClipboardData(text: address));
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(T('i18n.email_address_copied'))));
+      showIosNotice(context, 'i18n.email_address_copied');
     }
   }
 

@@ -2536,15 +2536,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     await _refreshFeatureHints();
   }
 
-  void _notify(String message) => ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      content: Text(T(message), textAlign: TextAlign.center),
-      behavior: SnackBarBehavior.floating,
-      backgroundColor: IosColors.label,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      duration: const Duration(seconds: 2),
-    ),
-  );
+  void _notify(String message) => showIosNotice(context, message);
 
   Future<void> _openMarkdownLink(String? href) async {
     final uri = href == null ? null : Uri.tryParse(href);

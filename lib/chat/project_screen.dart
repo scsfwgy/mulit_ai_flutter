@@ -335,11 +335,7 @@ class _ProjectScreenState extends State<ProjectScreen> {
                         }
                       } catch (_) {}
                       if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(T('i18n.unable_to_open_this_link')),
-                          ),
-                        );
+                        showIosNotice(context, 'i18n.unable_to_open_this_link');
                       }
                     },
                   )
