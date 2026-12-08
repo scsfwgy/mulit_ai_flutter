@@ -1,3 +1,6 @@
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.Base64
 
@@ -59,6 +62,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.directories.add("../../ios/Runner/RecordingModels")
+        }
     }
 
     defaultConfig {
@@ -123,11 +132,45 @@ flutter {
     source = "../.."
 }
 
+val sherpaAarFile = file("libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar")
+val sherpaAarSha256 = "7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4"
+val sherpaAarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
+
+fun sha256Hex(target: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    target.inputStream().use { input ->
+        val buffer = ByteArray(65536)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+if (!sherpaAarFile.isFile || sha256Hex(sherpaAarFile) != sherpaAarSha256) {
+    sherpaAarFile.parentFile.mkdirs()
+    val partial = file("libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar.part")
+    URI(sherpaAarUrl).toURL().openStream().use { input ->
+        partial.outputStream().use { output -> input.copyTo(output) }
+    }
+    val actual = sha256Hex(partial)
+    require(actual == sherpaAarSha256) {
+        "Sherpa-ONNX AAR checksum mismatch: expected $sherpaAarSha256, got $actual"
+    }
+    if (sherpaAarFile.exists()) sherpaAarFile.delete()
+    check(partial.renameTo(sherpaAarFile)) { "Failed to stage Sherpa-ONNX AAR" }
+}
+
 dependencies {
+    implementation(files(sherpaAarFile))
     implementation("androidx.activity:activity:1.13.0")
     implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
     implementation("com.google.firebase:firebase-analytics")
     implementation("com.google.android.gms:play-services-wearable:20.0.1")
     implementation("androidx.wear:wear-remote-interactions:1.2.0")
     implementation("androidx.work:work-runtime-ktx:2.11.2")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

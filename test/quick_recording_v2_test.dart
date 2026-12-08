@@ -299,6 +299,8 @@ void main() {
       expect(find.text('文字校正'), findsOneWidget);
 
       // Missing key stops before upload and shows guidance.
+      await tester.ensureVisible(find.text('云端大模型重新转写'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
       expect(find.text('前往录音设置'), findsOneWidget);
@@ -475,6 +477,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.text('云端大模型重新转写'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写').last);
@@ -492,6 +496,8 @@ void main() {
       expect(uploads, 0);
 
       // Confirming uploads and switches to cloud transcript view.
+      await tester.ensureVisible(find.text('云端大模型重新转写'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
       final sliders = find.descendant(
@@ -631,7 +637,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('云端转写失败'), findsNothing);
     expect(await RecordingSettings(store).visibleTranscriptVersions(), {
-      RecordingTextVersion.local, RecordingTextVersion.corrected,
+      RecordingTextVersion.local,
+      RecordingTextVersion.qwen,
+      RecordingTextVersion.corrected,
     });
     await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
@@ -866,7 +874,7 @@ void main() {
         messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, null);
       });
 
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       await tester.pumpWidget(
         MaterialApp(
           home: QuickRecordingTranscriptScreen(
@@ -877,6 +885,19 @@ void main() {
         ),
       );
       expect(find.text(T('i18n.quick_speakers_identify')), findsNothing);
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingTranscriptScreen(
+            id: _id,
+            library: library,
+            initialVersion: RecordingTextVersion.local,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(T('i18n.quick_speakers_identify')), findsOneWidget);
 
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       await tester.pumpWidget(

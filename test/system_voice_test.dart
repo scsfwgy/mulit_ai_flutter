@@ -136,7 +136,11 @@ void main() {
 
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     store.values['voice_asr_id'] = cloud.id;
+    expect(await selectedPhoneAsrId(store), senseVoiceId);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     expect(await selectedPhoneAsrId(store), cloud.id);
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
   });
 
   test('Qwen selection stays on phone ASR and maps Qwen/download errors safely', () async {
@@ -154,6 +158,9 @@ void main() {
 
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     store.values['voice_asr_id'] = cloud.id;
+    expect(await selectedPhoneAsrId(store), qwenVoiceId);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     expect(await selectedPhoneAsrId(store), cloud.id);
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
 

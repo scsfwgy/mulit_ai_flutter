@@ -1,5 +1,7 @@
 # 插件及依赖使用各自的 consumer rules；仅为反射/JNI 添加精确保留规则。
 
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+
 # 友盟 SDK 混淆规则
 -keep class com.umeng.** {*;}
 -keep class com.uc.** {*;}

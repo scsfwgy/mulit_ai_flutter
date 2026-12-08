@@ -16,7 +16,11 @@ bool get supportsSystemVoice =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
 bool get supportsSenseVoice =>
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    !kIsWeb &&
+    const [
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    ].contains(defaultTargetPlatform);
 
 bool get supportsWatchCompanion =>
     !kIsWeb &&

@@ -11,6 +11,7 @@ import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_phone_recorder.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_settings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
@@ -51,11 +52,13 @@ class QuickRecordingsScreen extends StatefulWidget {
     required this.summaryAccess,
     this.library,
     this.recordingSettings,
+    this.phoneRecorder,
   });
 
   final Future<bool> Function() summaryAccess;
   final QuickRecordingLibrary? library;
   final RecordingSettings? recordingSettings;
+  final QuickRecordingPhoneRecorder? phoneRecorder;
 
   @override
   State<QuickRecordingsScreen> createState() => _QuickRecordingsScreenState();
@@ -66,6 +69,8 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
   late final QuickRecordingLibrary _library =
       widget.library ?? QuickRecordingLibrary();
   late final bool _ownsLibrary = widget.library == null;
+  late final QuickRecordingPhoneRecorder _phoneRecorder =
+      widget.phoneRecorder ?? QuickRecordingPhoneRecorder.instance;
   DateTime? _selectedDay;
 
   RecordingSettings get _settings =>
@@ -75,9 +80,19 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _phoneRecorder.attachLibrary(_library);
     if (_ownsLibrary) _library.open();
     if (supportsSenseVoice) {
       unawaited(_syncAutoSpeakers());
+      unawaited(_recoverPhoneRecordings());
+    }
+  }
+
+  Future<void> _recoverPhoneRecordings() async {
+    try {
+      await _phoneRecorder.recoverInterrupted(_library);
+    } catch (_) {
+      // Widget tests without path_provider or directory access skip recovery.
     }
   }
 
@@ -98,8 +113,28 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _phoneRecorder.detachLibrary(_library);
     if (_ownsLibrary) _library.dispose();
     super.dispose();
+  }
+
+  Future<void> _startPhoneRecording() async {
+    final started = await _phoneRecorder.start(_library);
+    if (!started || !mounted) return;
+    final id = _phoneRecorder.activeId;
+    if (id == null) return;
+    await Navigator.push<void>(
+      context,
+      appPageRoute(
+        builder: (_) => QuickRecordingDetailScreen(
+          id: id,
+          library: _library,
+          summaryAccess: widget.summaryAccess,
+          recordingSettings: widget.recordingSettings,
+          phoneRecorder: _phoneRecorder,
+        ),
+      ),
+    );
   }
 
   Future<void> _openSettings() async {
@@ -286,6 +321,7 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
                             library: _library,
                             summaryAccess: widget.summaryAccess,
                             recordingSettings: widget.recordingSettings,
+                            phoneRecorder: _phoneRecorder,
                           ),
                         ),
                       ),
@@ -301,7 +337,7 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _library,
+    listenable: Listenable.merge([_library, _phoneRecorder]),
     builder: (context, _) => Scaffold(
       backgroundColor: IosColors.background,
       appBar: iosAppBar(
@@ -311,6 +347,12 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
           onPressed: () => Navigator.pop(context),
         ),
         actions: [
+          if (supportsSenseVoice && !_phoneRecorder.isActive)
+            IosNavButton(
+              onPressed: _startPhoneRecording,
+              icon: CupertinoIcons.mic_fill,
+              tooltip: 'i18n.quick_phone_record_start',
+            ),
           IosNavButton(
             onPressed: _openSettings,
             icon: CupertinoIcons.gear,
@@ -319,26 +361,66 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
         ],
       ),
       body: SafeArea(
-        child: _library.loading
-            ? const Center(child: CupertinoActivityIndicator())
-            : _library.loadFailed
-            ? Center(
-                child: CupertinoButton(
-                  onPressed: _library.refresh,
-                  child: Text(T('i18n.quick_recording_retry_load')),
-                ),
-              )
-            : _library.recordings.isEmpty
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(28),
-                  child: Text(
-                    T('i18n.quick_recording_empty'),
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              )
-            : _recordingList(),
+        child: Column(
+          children: [
+            if (_phoneRecorder.isActive || _phoneRecorder.error != null)
+              _PhoneRecordingControlBar(
+                recorder: _phoneRecorder,
+                library: _library,
+                onOpenActive: _phoneRecorder.activeId == null
+                    ? null
+                    : () => Navigator.push<void>(
+                        context,
+                        appPageRoute(
+                          builder: (_) => QuickRecordingDetailScreen(
+                            id: _phoneRecorder.activeId!,
+                            library: _library,
+                            summaryAccess: widget.summaryAccess,
+                            recordingSettings: widget.recordingSettings,
+                            phoneRecorder: _phoneRecorder,
+                          ),
+                        ),
+                      ),
+              ),
+            Expanded(
+              child: _library.loading
+                  ? const Center(child: CupertinoActivityIndicator())
+                  : _library.loadFailed
+                  ? Center(
+                      child: CupertinoButton(
+                        onPressed: _library.refresh,
+                        child: Text(T('i18n.quick_recording_retry_load')),
+                      ),
+                    )
+                  : _library.recordings.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              T('i18n.quick_recording_empty'),
+                              textAlign: TextAlign.center,
+                            ),
+                            if (supportsSenseVoice &&
+                                !_phoneRecorder.isActive) ...[
+                              const SizedBox(height: 16),
+                              CupertinoButton.filled(
+                                onPressed: _startPhoneRecording,
+                                child: Text(
+                                  T('i18n.quick_phone_record_start'),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    )
+                  : _recordingList(),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -352,6 +434,7 @@ class QuickRecordingDetailScreen extends StatefulWidget {
     required this.summaryAccess,
     this.recordingSettings,
     this.cloudClientFactory,
+    this.phoneRecorder,
   });
 
   final String id;
@@ -360,6 +443,7 @@ class QuickRecordingDetailScreen extends StatefulWidget {
   final RecordingSettings? recordingSettings;
   final VoiceClient Function(VoiceProviderConfig voice, String apiKey)?
   cloudClientFactory;
+  final QuickRecordingPhoneRecorder? phoneRecorder;
 
   @override
   State<QuickRecordingDetailScreen> createState() =>
@@ -404,6 +488,8 @@ class _QuickRecordingDetailScreenState
 
   RecordingSettings get _settings =>
       widget.recordingSettings ?? RecordingSettings(ChatStore.instance);
+  QuickRecordingPhoneRecorder get _phoneRecorder =>
+      widget.phoneRecorder ?? QuickRecordingPhoneRecorder.instance;
 
   AudioPlayer _ensurePlayer() {
     final existing = _player;
@@ -1493,7 +1579,7 @@ class _QuickRecordingDetailScreenState
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.library,
+    listenable: Listenable.merge([widget.library, _phoneRecorder]),
     builder: (context, _) {
       final recording = widget.library.byId(widget.id);
       return Scaffold(
@@ -1569,6 +1655,11 @@ class _QuickRecordingDetailScreenState
     return SafeArea(
       child: Column(
         children: [
+          if (_phoneRecorder.isActive && _phoneRecorder.activeId == recording.id)
+            _PhoneRecordingControlBar(
+              recorder: _phoneRecorder,
+              library: widget.library,
+            ),
           if (recording.hasAudio)
             _playerBar(recording)
           else if (recording.parts.isNotEmpty)
@@ -2408,4 +2499,107 @@ class _RecordingActivityBarPainter extends CustomPainter {
   @override
   bool shouldRepaint(_RecordingActivityBarPainter oldDelegate) =>
       oldDelegate.recording != recording || oldDelegate.totalMs != totalMs;
+}
+
+class _PhoneRecordingControlBar extends StatelessWidget {
+  const _PhoneRecordingControlBar({
+    required this.recorder,
+    required this.library,
+    this.onOpenActive,
+  });
+
+  final QuickRecordingPhoneRecorder recorder;
+  final QuickRecordingLibrary library;
+  final VoidCallback? onOpenActive;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!recorder.isActive && recorder.error == null) {
+      return const SizedBox.shrink();
+    }
+    if (!recorder.isActive && recorder.error != null) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: IosColors.surface,
+          border: Border(
+            bottom: BorderSide(color: IosColors.separator, width: .5),
+          ),
+        ),
+        child: Text(
+          recorder.error!,
+          style: TextStyle(fontSize: 13, color: IosColors.destructive),
+        ),
+      );
+    }
+    final isRecording = recorder.isRecording;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: IosColors.surface,
+        border: Border(
+          bottom: BorderSide(color: IosColors.separator, width: .5),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isRecording
+                ? CupertinoIcons.mic_fill
+                : CupertinoIcons.pause_circle_fill,
+            size: 18,
+            color: isRecording ? IosColors.destructive : Colors.orange,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: GestureDetector(
+              onTap: onOpenActive,
+              behavior: HitTestBehavior.opaque,
+              child: Text(
+                '${T(isRecording ? 'i18n.quick_phone_recording_active' : 'i18n.quick_phone_recording_paused')} · ${formatRecordingDuration(recorder.elapsedMs)}',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: IosColors.label,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            minimumSize: const Size(44, 32),
+            onPressed: () => isRecording
+                ? unawaited(recorder.pause(library))
+                : unawaited(recorder.resume(library)),
+            child: Text(
+              T(
+                isRecording
+                    ? 'i18n.quick_phone_record_pause'
+                    : 'i18n.quick_phone_record_resume',
+              ),
+              style: TextStyle(fontSize: 13, color: IosColors.blue),
+            ),
+          ),
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            minimumSize: const Size(44, 32),
+            onPressed: () => unawaited(recorder.finish(library)),
+            child: Text(
+              T('i18n.quick_phone_record_finish'),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: IosColors.destructive,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

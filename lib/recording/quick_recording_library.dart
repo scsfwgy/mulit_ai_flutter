@@ -589,9 +589,11 @@ class QuickRecordingLibrary extends ChangeNotifier {
     }
   }
 
-  Future<Directory> _resolveRoot() async => _root ??= Directory(
+  Future<Directory> resolveRoot() async => _root ??= Directory(
     p.join((await getApplicationSupportDirectory()).path, 'quick_recordings'),
   );
+
+  Future<Directory> _resolveRoot() => resolveRoot();
 
   Future<void> refresh() async {
     _needsRefresh = true;

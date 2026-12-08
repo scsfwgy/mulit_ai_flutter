@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : FlutterActivity() {
     private val incomingShares = IncomingShareBridge(this)
+    private var systemVoiceBridge: SystemVoiceBridge? = null
+    private var quickRecordingInbox: QuickRecordingInbox? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (savedInstanceState?.getBoolean("ai_link_share_received") == true) {
@@ -68,6 +70,14 @@ class MainActivity : FlutterActivity() {
             }
         incomingShares.attach(flutterEngine.dartExecutor.binaryMessenger)
         incomingShares.receive(intent)
+        systemVoiceBridge?.detach()
+        systemVoiceBridge = SystemVoiceBridge(this, this).also {
+            it.attach(flutterEngine.dartExecutor.binaryMessenger)
+        }
+        quickRecordingInbox?.detach()
+        quickRecordingInbox = QuickRecordingInbox(this).also {
+            it.attach(flutterEngine.dartExecutor.binaryMessenger)
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "between_models/attachments")
             .setMethodCallHandler { call, result ->
                 if (call.method == "supportsLimitedPhotoPicker") {
@@ -205,6 +215,10 @@ class MainActivity : FlutterActivity() {
         if (WatchUpdateBridge.messenger === flutterEngine.dartExecutor.binaryMessenger) {
             WatchUpdateBridge.messenger = null
         }
+        systemVoiceBridge?.detach()
+        systemVoiceBridge = null
+        quickRecordingInbox?.detach()
+        quickRecordingInbox = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

@@ -94,6 +94,19 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     private lateinit var simpleMode: TextView
     private lateinit var speakSwitch: Switch
     private lateinit var recordingOverlay: WatchRecordingOverlay
+    private lateinit var quickRecording: WatchQuickRecording
+    private lateinit var quickTimer: TextView
+    private lateinit var quickStatus: TextView
+    private lateinit var quickAction: TextView
+    private lateinit var quickFinish: TextView
+    private val quickTicker = object : Runnable {
+        override fun run() {
+            if (::quickRecording.isInitialized && quickRecording.isRecording && page == 3) {
+                refreshQuickRecording()
+                handler.postDelayed(this, 1_000)
+            }
+        }
+    }
     private val localizedLabels = mutableMapOf<TextView, String>()
     private var page = 0
     private var consumeDoubleTap = false
@@ -139,10 +152,17 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
             ?: getPreferences(MODE_PRIVATE).getString("requestId", null)
         lastAudioId = getPreferences(MODE_PRIVATE).getString("playedAudioId", null)
         phoneLanguage = watchSettings.getString("language", "zh") ?: "zh"
+        quickRecording = WatchQuickRecording(this) {
+            handler.post { refreshQuickRecording() }
+        }
         buildScreen()
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = OnBackInvokedCallback {
-                if (page == 1) showPage(0) else finish()
+                when (page) {
+                    3 -> showPage(1)
+                    1 -> showPage(0)
+                    else -> finish()
+                }
             }.also {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
@@ -171,6 +191,15 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
+        if (code == 11) {
+            if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                quickRecording.startOrResume()
+                refreshQuickRecording()
+            } else if (::quickStatus.isInitialized) {
+                quickStatus.text = watchText("请允许手表使用麦克风")
+            }
+            return
+        }
         if (code == 10 && grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             status.text = ""
         } else if (code == 10) {
@@ -184,6 +213,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         checkPhoneApp()
         requestConfiguration()
         syncPendingTurns()
+        quickRecording.sync()
     }
 
     private fun requestConfiguration() {
@@ -201,6 +231,10 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     }
 
     override fun onMessageReceived(event: MessageEvent) {
+        if (event.path == WatchQuickRecordingWire.RECEIPT_PATH) {
+            quickRecording.receiveReceipt(event.data)
+            return
+        }
         if (event.path != "/between-models/config") return
         executor.execute {
             try {
@@ -318,6 +352,10 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
                             handler.post { applyPhoneLanguage(language) }
                         } else if (item.uri.path == "/between-models/config-changed") {
                             requestConfiguration()
+                        } else if (item.uri.path?.startsWith("${WatchQuickRecordingWire.RECEIPT_PATH}/") == true) {
+                            val bytes = DataMapItem.fromDataItem(item).dataMap.getByteArray("receipt")
+                            if (bytes != null) quickRecording.receiveReceipt(bytes)
+                            Wearable.getDataClient(this).deleteDataItems(item.uri)
                         } else if (id != null && item.uri.path == "/between-models/reply/$id") {
                             renderResponse(item)
                         }
@@ -343,6 +381,8 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         }
         handler.removeCallbacks(requestTimeout)
+        handler.removeCallbacks(quickTicker)
+        quickRecording.shutdown()
         stopPlayback()
         executor.shutdown()
         speechExecutor.shutdownNow()
@@ -353,7 +393,11 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     @SuppressLint("GestureBackNavigation")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (page == 1) showPage(0) else super.onBackPressed()
+        when (page) {
+            3 -> showPage(1)
+            1 -> showPage(0)
+            else -> super.onBackPressed()
+        }
     }
 
     override fun onDataChanged(events: DataEventBuffer) {
@@ -365,6 +409,13 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
                 handler.post { applyPhoneLanguage(language) }
             } else if (event.dataItem.uri.path == "/between-models/config-changed") {
                 requestConfiguration()
+            } else if (event.dataItem.uri.path?.startsWith("${WatchQuickRecordingWire.RECEIPT_PATH}/") == true) {
+                val bytes = DataMapItem.fromDataItem(event.dataItem).dataMap.getByteArray("receipt")
+                val uri = event.dataItem.uri
+                executor.execute {
+                    if (bytes != null) quickRecording.receiveReceipt(bytes)
+                    runCatching { Tasks.await(Wearable.getDataClient(this).deleteDataItems(uri)) }
+                }
             } else if (id != null &&
                 event.dataItem.uri.path == "/between-models/reply/$id") {
                 val item = event.dataItem.freeze()
@@ -440,6 +491,10 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
 
     private fun startRecording() {
         if (recording) return
+        if (quickRecording.isRecording) {
+            status.text = watchText("请先暂停随手录音")
+            return
+        }
         stopPlayback()
         if (!requireRecordingSetup()) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -989,6 +1044,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         if (settingsTapConsumed) return true
         if (page != 0) {
             if (event.actionMasked == MotionEvent.ACTION_MOVE &&
+                !(page == 3 && quickRecording.isRecording) &&
                 WatchSettingsGesture.shouldReturnToChat(
                     (event.rawX - pressStartX) / resources.displayMetrics.density,
                     (event.rawY - pressStartY) / resources.displayMetrics.density,
@@ -997,7 +1053,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
                 super.dispatchTouchEvent(cancel)
                 cancel.recycle()
                 consumeDoubleTap = true
-                showPage(0)
+                showPage(if (page == 3) 1 else 0)
                 return true
             }
             return super.dispatchTouchEvent(event)
@@ -1039,8 +1095,60 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         pages.getChildAt(0).visibility = if (index == 0 && !showingGuide) View.VISIBLE else View.GONE
         pages.getChildAt(1).visibility = if (index == 1) View.VISIBLE else View.GONE
         pages.getChildAt(2).visibility = if (showingGuide) View.VISIBLE else View.GONE
+        pages.getChildAt(3).visibility = if (index == 3) View.VISIBLE else View.GONE
+        handler.removeCallbacks(quickTicker)
         if (index == 1) refreshSettings()
+        if (index == 3) refreshQuickRecording()
         updateActivityIndicator()
+    }
+
+    private fun toggleQuickRecording() {
+        if (quickRecording.isRecording) {
+            quickRecording.pause()
+            refreshQuickRecording()
+            return
+        }
+        if (recording) {
+            quickStatus.text = watchText("正在录音")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 11)
+            return
+        }
+        quickRecording.startOrResume()
+        refreshQuickRecording()
+    }
+
+    private fun refreshQuickRecording() {
+        if (!::quickTimer.isInitialized || !::quickRecording.isInitialized) return
+        val secs = quickRecording.elapsedSeconds()
+        quickTimer.text = String.format("%02d:%02d", secs / 60, secs % 60)
+        val pending = quickRecording.pendingPartCount()
+        val active = quickRecording.state
+        quickStatus.text = when {
+            quickRecording.storageError -> watchText("麦克风或存储空间不可用")
+            quickRecording.isRecording -> watchText("正在录音")
+            active?.phase == WatchQuickRecordingState.Phase.INTERRUPTED -> watchText("录音中断")
+            active != null -> watchText("已暂停")
+            pending > 0 -> String.format(watchText("待同步 %d 段"), pending)
+            else -> watchText("随手录音可随时分段记录，重连后自动同步到手机。")
+        }
+        val actionKey = when {
+            quickRecording.isRecording -> "暂停"
+            active != null -> "继续"
+            else -> "开始录音"
+        }
+        quickAction.text = watchText(actionKey)
+        quickAction.background = GradientDrawable().apply {
+            cornerRadius = 40f
+            setColor(if (quickRecording.isRecording) Color.rgb(218, 56, 50) else Color.rgb(24, 126, 240))
+        }
+        quickFinish.visibility = if (active != null) View.VISIBLE else View.GONE
+        handler.removeCallbacks(quickTicker)
+        if (quickRecording.isRecording && page == 3) {
+            handler.postDelayed(quickTicker, 1_000)
+        }
     }
 
     private fun setConfirmationVisible(visible: Boolean) {
@@ -1233,6 +1341,10 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         settingsStatus = label(watchText("正在检查手机连接…"), 12f, secondaryColor)
         settingsStatus.setPadding(0, 7, 0, 10)
         settingsPage.addView(settingsStatus)
+        settingsPage.addView(uiLabel("随手录音", 14f, accentColor, true).apply {
+            setPadding(0, 8, 0, 8)
+            setOnClickListener { showPage(3) }
+        })
         settingsPage.addView(uiLabel("开启新话题", 14f, accentColor, true).apply {
             setPadding(0, 8, 0, 8)
             setOnClickListener {
@@ -1341,9 +1453,46 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
                 }
             })
         })
+        val quickScroll = ScrollView(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(backgroundColor)
+        }
+        val quickPage = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(backgroundColor)
+            val density = resources.displayMetrics.density
+            setPadding((24 * density).toInt(), (26 * density).toInt(), (24 * density).toInt(), (36 * density).toInt())
+        }
+        quickPage.addView(uiLabel("随手录音", 17f, primaryColor, true))
+        quickTimer = label("00:00", 28f, primaryColor, bold = true).apply {
+            setPadding(0, 10, 0, 6)
+        }
+        quickPage.addView(quickTimer)
+        quickStatus = label("", 12f, secondaryColor).apply {
+            setPadding(0, 0, 0, 14)
+        }
+        quickPage.addView(quickStatus)
+        quickAction = label(watchText("开始录音"), 14f, Color.WHITE, bold = true).apply {
+            setPadding(24, 14, 24, 14)
+            setOnClickListener { toggleQuickRecording() }
+        }
+        quickPage.addView(quickAction)
+        quickFinish = uiLabel("结束保存", 13f, accentColor, true).apply {
+            visibility = View.GONE
+            setPadding(0, 14, 0, 6)
+            setOnClickListener { quickRecording.finish() }
+        }
+        quickPage.addView(quickFinish)
+        quickPage.addView(uiLabel("返回", 13f, secondaryColor, true).apply {
+            setPadding(0, 12, 0, 6)
+            setOnClickListener { showPage(1) }
+        })
+        quickScroll.addView(quickPage)
         pages.addView(historyScroll)
         pages.addView(settingsScroll)
         pages.addView(guide)
+        pages.addView(quickScroll)
         speechIndicator = WatchSpeechIndicator(this, { accentColor }, ::watchText)
         pages.addView(speechIndicator, FrameLayout.LayoutParams(-2,
             (28 * resources.displayMetrics.density).toInt(), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
@@ -1370,6 +1519,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         historyScroll.post { historyScroll.scrollTo(0, scrollY) }
         pendingTranscript?.let { transcript.text = "${watchText("我")}: $it" }
         refreshSettings()
+        refreshQuickRecording()
         recordingOverlay.invalidate()
         speechIndicator.invalidate()
         speechIndicator.requestLayout()

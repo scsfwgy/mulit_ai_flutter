@@ -1,0 +1,371 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mulit_ai_flutter/core/data.dart';
+import 'package:mulit_ai_flutter/i18n/app_language.dart';
+import 'package:mulit_ai_flutter/i18n/strings.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_phone_recorder.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_settings.dart';
+import 'package:mulit_ai_flutter/recording/quick_recordings_screen.dart';
+import 'package:mulit_ai_flutter/voice/system_voice.dart';
+
+class _FakeChatStore extends Fake implements ChatStore {
+  final values = <String, String>{};
+
+  @override
+  Future<String?> setting(String key) async => values[key];
+
+  @override
+  Future<void> saveSetting(String key, String value) async {
+    values[key] = value;
+  }
+
+  @override
+  Future<void> deleteSetting(String key) async {
+    values.remove(key);
+  }
+}
+
+class _FakeClipBackend implements QuickRecordingClipBackend {
+  bool permissionGranted = true;
+  int startCount = 0;
+  int stopCount = 0;
+  String? currentPath;
+  bool disposed = false;
+
+  @override
+  Future<bool> hasPermission() async => permissionGranted;
+
+  @override
+  Future<void> start(String path) async {
+    startCount++;
+    currentPath = path;
+  }
+
+  @override
+  Future<String?> stop() async {
+    stopCount++;
+    final path = currentPath;
+    currentPath = null;
+    if (path != null) {
+      await File(path).writeAsBytes([1, 2, 3, stopCount & 0xff]);
+    }
+    return path;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    await I18n.load(AppLanguage.zh);
+  });
+
+  setUp(() {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemVoice.channel, (call) async {
+      if (call.method == 'offlineModelStatuses') {
+        return <String, Object?>{};
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(
+      QuickRecordingLibrary.channel,
+      (call) async => null,
+    );
+  });
+
+  tearDown(() {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemVoice.channel, null);
+    messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, null);
+  });
+
+  test(
+    'records rotating clips, pauses, resumes, and finishes into QuickRecordingLibrary',
+    () async {
+      final root = await Directory.systemTemp.createTemp('qr_phone_rec_');
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+
+      var nowMs = 1796690000000;
+      final backend = _FakeClipBackend();
+      final library = QuickRecordingLibrary(root);
+      final recorder = QuickRecordingPhoneRecorder(
+        backend: backend,
+        clipDuration: const Duration(milliseconds: 35),
+        now: () {
+          nowMs += 1500;
+          return DateTime.fromMillisecondsSinceEpoch(nowMs);
+        },
+      );
+      addTearDown(() async {
+        await recorder.finish(library);
+        recorder.dispose();
+        library.dispose();
+      });
+
+      final started = await recorder.start(library);
+      expect(started, isTrue);
+      expect(recorder.phase, PhoneQuickRecordingPhase.recording);
+      final id = recorder.activeId!;
+      expect(id, isNotEmpty);
+
+      // Wait for at least one automatic 35ms rotation.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await recorder.pause(library);
+      expect(recorder.phase, PhoneQuickRecordingPhase.paused);
+
+      final dir = Directory('${root.path}/$id');
+      final part0Audio = File('${dir.path}/part-0.m4a');
+      final part0Meta = File('${dir.path}/part-0.json');
+      final stateFile = File('${dir.path}/state.json');
+      expect(await part0Audio.exists(), isTrue);
+      expect(await part0Meta.exists(), isTrue);
+      expect(await stateFile.exists(), isTrue);
+
+      final meta0 = jsonDecode(await part0Meta.readAsString()) as Map;
+      expect(meta0['index'], 0);
+      expect(
+        meta0['checksum'],
+        sha256.convert(await part0Audio.readAsBytes()).toString(),
+      );
+      final pausedState = jsonDecode(await stateFile.readAsString()) as Map;
+      expect(pausedState['source'], 'phone');
+      expect(pausedState['phase'], 'paused');
+
+      await recorder.resume(library);
+      expect(recorder.phase, PhoneQuickRecordingPhase.recording);
+      final finishedId = await recorder.finish(library);
+      expect(finishedId, id);
+      expect(recorder.phase, PhoneQuickRecordingPhase.idle);
+
+      final finalState = jsonDecode(await stateFile.readAsString()) as Map;
+      expect(finalState['phase'], 'finished');
+      expect(library.recordings.length, 1);
+      expect(library.recordings.first.id, id);
+      expect(library.recordings.first.parts.length, greaterThanOrEqualTo(2));
+    },
+  );
+
+  test('reports microphone permission denial without creating clips', () async {
+    final root = await Directory.systemTemp.createTemp('qr_phone_denied_');
+    addTearDown(() async {
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+
+    final backend = _FakeClipBackend()..permissionGranted = false;
+    final library = QuickRecordingLibrary(root);
+    final recorder = QuickRecordingPhoneRecorder(backend: backend);
+    addTearDown(() {
+      recorder.dispose();
+      library.dispose();
+    });
+
+    final started = await recorder.start(library);
+    expect(started, isFalse);
+    expect(recorder.phase, PhoneQuickRecordingPhase.idle);
+    expect(recorder.error, T('i18n.quick_phone_record_mic_denied'));
+    expect(await root.list().toList(), isEmpty);
+  });
+
+  test(
+    'recoverInterrupted finalizes orphaned phone recordings and deletes empty dirs',
+    () async {
+      final root = await Directory.systemTemp.createTemp('qr_phone_recover_');
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+
+      const phoneWithClipId = '11111111-2222-3333-4444-555555555555';
+      const phoneEmptyId = '66666666-7777-8888-9999-AAAAAAAAAAAA';
+      const watchId = 'BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF';
+
+      final phoneWithClipDir = Directory('${root.path}/$phoneWithClipId')
+        ..createSync(recursive: true);
+      File('${phoneWithClipDir.path}/state.json').writeAsStringSync(
+        jsonEncode({
+          'id': phoneWithClipId,
+          'createdAt': 1796690000000,
+          'revision': 1,
+          'phase': 'recording',
+          'partCount': 0,
+          'recordedMs': 0,
+          'source': 'phone',
+        }),
+      );
+      File('${phoneWithClipDir.path}/capturing.m4a').writeAsBytesSync([9, 9]);
+      File('${phoneWithClipDir.path}/part-0.m4a').writeAsBytesSync([1, 2, 3]);
+      File('${phoneWithClipDir.path}/part-0.json').writeAsStringSync(
+        jsonEncode({
+          'id': phoneWithClipId,
+          'index': 0,
+          'createdAt': 1796690000000,
+          'startedAt': 1796690000000,
+          'durationMs': 12345,
+        }),
+      );
+
+      final phoneEmptyDir = Directory('${root.path}/$phoneEmptyId')
+        ..createSync(recursive: true);
+      File('${phoneEmptyDir.path}/state.json').writeAsStringSync(
+        jsonEncode({
+          'id': phoneEmptyId,
+          'createdAt': 1796690000000,
+          'revision': 1,
+          'phase': 'recording',
+          'partCount': 0,
+          'recordedMs': 0,
+          'source': 'phone',
+        }),
+      );
+      File('${phoneEmptyDir.path}/capturing.m4a').writeAsBytesSync([9, 9]);
+
+      final watchDir = Directory('${root.path}/$watchId')
+        ..createSync(recursive: true);
+      File('${watchDir.path}/state.json').writeAsStringSync(
+        jsonEncode({
+          'id': watchId,
+          'createdAt': 1796690000000,
+          'revision': 1,
+          'phase': 'recording',
+          'partCount': 1,
+          'recordedMs': 25000,
+        }),
+      );
+
+      final library = QuickRecordingLibrary(root);
+      final recorder = QuickRecordingPhoneRecorder(
+        backend: _FakeClipBackend(),
+      );
+      addTearDown(() {
+        recorder.dispose();
+        library.dispose();
+      });
+
+      await recorder.recoverInterrupted(library);
+
+      expect(await File('${phoneWithClipDir.path}/capturing.m4a').exists(), isFalse);
+      final recovered =
+          jsonDecode(
+                await File('${phoneWithClipDir.path}/state.json').readAsString(),
+              )
+              as Map;
+      expect(recovered['phase'], 'finished');
+      expect(recovered['partCount'], 1);
+      expect(recovered['recordedMs'], 12345);
+      expect(recovered['revision'], 2);
+
+      expect(await phoneEmptyDir.exists(), isFalse);
+
+      final watchState =
+          jsonDecode(await File('${watchDir.path}/state.json').readAsString())
+              as Map;
+      expect(watchState['phase'], 'recording');
+    },
+  );
+
+  testWidgets(
+    'QuickRecordingsScreen renders Android phone recording entry and control bar',
+    (tester) async {
+      final root = Directory.systemTemp.createTempSync('qr_phone_ui_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      final settings = RecordingSettings(_FakeChatStore());
+      final backend = _FakeClipBackend();
+      final library = QuickRecordingLibrary(root);
+      final recorder = QuickRecordingPhoneRecorder(
+        backend: backend,
+        clipDuration: const Duration(seconds: 25),
+      );
+      addTearDown(() {
+        recorder.dispose();
+        library.dispose();
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.runAsync(() => library.refresh());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingsScreen(
+            summaryAccess: () async => true,
+            library: library,
+            recordingSettings: settings,
+            phoneRecorder: recorder,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump();
+
+      expect(find.byIcon(CupertinoIcons.mic_fill), findsOneWidget);
+      expect(find.text(T('i18n.quick_phone_record_start')), findsOneWidget);
+
+      await tester.tap(find.text(T('i18n.quick_phone_record_start')));
+      for (var i = 0; i < 40 && (!recorder.isActive || library.recordings.isEmpty); i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(recorder.error, isNull);
+      expect(recorder.isActive, isTrue);
+      expect(
+        find.textContaining(T('i18n.quick_phone_recording_active')),
+        findsOneWidget,
+      );
+      expect(find.text(T('i18n.quick_phone_record_pause')), findsOneWidget);
+      expect(find.text(T('i18n.quick_phone_record_finish')), findsOneWidget);
+
+      await tester.tap(find.text(T('i18n.quick_phone_record_pause')));
+      for (var i = 0; i < 40 && !recorder.isPaused; i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pump();
+      expect(recorder.isPaused, isTrue);
+      expect(
+        find.textContaining(T('i18n.quick_phone_recording_paused')),
+        findsOneWidget,
+      );
+      expect(find.text(T('i18n.quick_phone_record_resume')), findsOneWidget);
+
+      await tester.tap(find.text(T('i18n.quick_phone_record_finish')));
+      for (var i = 0; i < 40 && (recorder.isActive || library.recordings.isEmpty); i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pump();
+      expect(recorder.isActive, isFalse);
+      expect(library.recordings.length, 1);
+
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+}

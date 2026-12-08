@@ -50,6 +50,7 @@ import 'package:mulit_ai_flutter/core/project_store.dart';
 import 'package:mulit_ai_flutter/core/storefront_policy.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/provider/provider_screen.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_phone_recorder.dart';
 import 'package:mulit_ai_flutter/recording/quick_recordings_screen.dart';
 import 'package:mulit_ai_flutter/search/search_service.dart';
 import 'package:mulit_ai_flutter/search/search_settings_screen.dart';
@@ -1585,6 +1586,10 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   }
 
   void _voiceDown(PointerDownEvent event) {
+    if (QuickRecordingPhoneRecorder.instance.isRecording) {
+      _notify(T('i18n.quick_recording_pause_first'));
+      return;
+    }
     if (_voicePointerDown ||
         _preparingVoiceRecording ||
         _recording ||
