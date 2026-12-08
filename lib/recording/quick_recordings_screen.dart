@@ -23,10 +23,13 @@ import 'package:mulit_ai_flutter/voice/voice_selection.dart';
 import 'package:mulit_ai_flutter/voice/voice_settings_screen.dart';
 import 'package:share_plus/share_plus.dart';
 
-String _date(BuildContext context, DateTime value) {
+String _detailDate(BuildContext context, DateTime value) {
   final localizations = MaterialLocalizations.of(context);
-  return '${localizations.formatMediumDate(value)} · '
-      '${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(value))}';
+  final time = localizations.formatTimeOfDay(
+    TimeOfDay.fromDateTime(value),
+    alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+  );
+  return '${localizations.formatShortMonthDay(value)} · $time';
 }
 
 String _status(QuickRecording recording) => T(switch (recording.phase) {
@@ -410,9 +413,7 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
                               const SizedBox(height: 16),
                               CupertinoButton.filled(
                                 onPressed: _startPhoneRecording,
-                                child: Text(
-                                  T('i18n.quick_phone_record_start'),
-                                ),
+                                child: Text(T('i18n.quick_phone_record_start')),
                               ),
                             ],
                           ],
@@ -885,7 +886,10 @@ class _QuickRecordingDetailScreenState
     return (provider, model, key);
   }
 
-  Future<void> _summarize(QuickRecording recording) async {
+  Future<void> _summarize(
+    QuickRecording recording,
+    RecordingTextVersion version,
+  ) async {
     if (_activeJob != null || _preparingJob) return;
     setState(() {
       _preparingJob = true;
@@ -898,31 +902,24 @@ class _QuickRecordingDetailScreenState
       final resolved = await _resolveTextModel(RecordingTask.summary);
       if (resolved == null) return;
       final (provider, model, key) = resolved;
+      final includesFallback = recording.parts.any(
+        (part) =>
+            !part.hasText(version) &&
+            (part.textForSummary(version)?.trim().isNotEmpty ?? false),
+      );
+      final scope = F('i18n.quick_recording_summary_scope', [
+        recordingVersionLabel(version),
+        '${provider.name} · $model',
+      ]);
       final range = await _chooseRange(
         recording,
         T('i18n.quick_recording_ai_summary'),
-        F('i18n.quick_recording_summary_scope', [model]),
+        includesFallback
+            ? '$scope\n${T('i18n.quick_summary_version_fallback')}'
+            : scope,
         T('i18n.quick_recording_generate_summary'),
       );
       if (range == null || !mounted || _canceled) return;
-      final version =
-          _version == RecordingTextVersion.cloud &&
-              recording.parts.any(
-                (part) =>
-                    part.offsetMs < range.end &&
-                    part.endMs > range.start &&
-                    (part.cloud?.trim().isNotEmpty ?? false),
-              )
-          ? RecordingTextVersion.cloud
-          : _version == RecordingTextVersion.qwen &&
-                recording.parts.any(
-                  (part) =>
-                      part.offsetMs < range.end &&
-                      part.endMs > range.start &&
-                      (part.qwen?.trim().isNotEmpty ?? false),
-                )
-          ? RecordingTextVersion.qwen
-          : RecordingTextVersion.corrected;
       final chosen = recording.parts
           .where(
             (part) =>
@@ -1529,19 +1526,34 @@ class _QuickRecordingDetailScreenState
     showIosNotice(context, 'i18n.copied');
   }
 
-  Future<void> _showMoreMenu(
+  void _openFullTranscript(
     QuickRecording recording,
     RecordingTextVersion activeVersion,
-  ) async {
+  ) {
+    Navigator.push<void>(
+      context,
+      appPageRoute(
+        builder: (_) => QuickRecordingTranscriptScreen(
+          id: recording.id,
+          library: widget.library,
+          initialVersion: activeVersion,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showMoreMenu(QuickRecording recording) async {
     final choice = await showAppModalPopup<String>(
       context: context,
       builder: (sheet) => CupertinoActionSheet(
+        message: recording.hasAudio
+            ? Text(
+                F('i18n.quick_audio_size', [
+                  formatRecordingBytes(recording.audioBytes),
+                ]),
+              )
+            : null,
         actions: [
-          if (recording.parts.isNotEmpty)
-            CupertinoActionSheetAction(
-              onPressed: () => Navigator.pop(sheet, 'full_text'),
-              child: Text(T('i18n.quick_full_transcript')),
-            ),
           if (recording.hasAudio)
             CupertinoActionSheetAction(
               onPressed: () => Navigator.pop(sheet, 'share'),
@@ -1567,17 +1579,6 @@ class _QuickRecordingDetailScreenState
     );
     if (!mounted || choice == null) return;
     switch (choice) {
-      case 'full_text':
-        await Navigator.push<void>(
-          context,
-          appPageRoute(
-            builder: (_) => QuickRecordingTranscriptScreen(
-              id: recording.id,
-              library: widget.library,
-              initialVersion: activeVersion,
-            ),
-          ),
-        );
       case 'share':
         await _shareAudio(recording);
       case 'delete_audio':
@@ -1604,6 +1605,13 @@ class _QuickRecordingDetailScreenState
     return RecordingTextVersion.local;
   }
 
+  RecordingTextVersion? _summaryVersion(
+    QuickRecording recording,
+    RecordingTextVersion activeVersion,
+  ) => [activeVersion, ..._presentVersions(recording)]
+      .where((version) => recording.parts.any((part) => part.hasText(version)))
+      .firstOrNull;
+
   String _appBarSubtitle(QuickRecording recording) {
     final isRecording = recording.phase == QuickRecordingPhase.recording;
     final parts = <String>[
@@ -1612,7 +1620,6 @@ class _QuickRecordingDetailScreenState
           : '${_status(recording)} · ${formatRecordingDuration(recording.durationMs)}',
       if (recording.speakerCount > 0 && recording.hasLocalSpeakers)
         F('i18n.quick_speakers_detected', [recording.speakerCount]),
-      if (recording.hasAudio) formatRecordingBytes(recording.audioBytes),
     ];
     return parts.join(' · ');
   }
@@ -1635,14 +1642,14 @@ class _QuickRecordingDetailScreenState
         appBar: iosAppBar(
           title: recording == null
               ? T('i18n.quick_recordings')
-              : _date(context, recording.createdAt),
+              : _detailDate(context, recording.createdAt),
           titleWidget: recording == null
               ? null
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      _date(context, recording.createdAt),
+                      _detailDate(context, recording.createdAt),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1680,7 +1687,7 @@ class _QuickRecordingDetailScreenState
                 key: _moreKey,
                 onPressed: _activeJob != null || _preparingJob || _exporting
                     ? null
-                    : () => _showMoreMenu(recording, activeVersion),
+                    : () => _showMoreMenu(recording),
                 icon: CupertinoIcons.ellipsis_circle,
                 tooltip: 'i18n.quick_more_actions',
               ),
@@ -1726,9 +1733,10 @@ class _QuickRecordingDetailScreenState
   Widget _body(QuickRecording recording, RecordingTextVersion activeVersion) {
     final timeline = buildQuickRecordingTimeline(recording);
     final present = _presentVersions(recording);
-    final readyText = recording.parts.any(
-      (part) => part.transcript?.isNotEmpty == true,
+    final canCorrect = recording.parts.any(
+      (part) => part.correctionSource != null,
     );
+    final summaryVersion = _summaryVersion(recording, activeVersion);
     final transcribing = widget.library.transcribing?.$1 == recording.id;
     final diarizing = widget.library.diarizingId == recording.id;
     final speakerTranscribing =
@@ -1741,7 +1749,8 @@ class _QuickRecordingDetailScreenState
       bottom: !recording.hasAudio,
       child: Column(
         children: [
-          if (_phoneRecorder.isActive && _phoneRecorder.activeId == recording.id)
+          if (_phoneRecorder.isActive &&
+              _phoneRecorder.activeId == recording.id)
             _PhoneRecordingControlBar(
               recorder: _phoneRecorder,
               library: widget.library,
@@ -1783,7 +1792,9 @@ class _QuickRecordingDetailScreenState
                     timeline: timeline,
                     present: present,
                     activeVersion: activeVersion,
-                    readyText: readyText,
+                    readableVersion: summaryVersion,
+                    canCorrect: canCorrect,
+                    transcribing: transcribing,
                     busy: busy,
                     diarizing: diarizing,
                     speakerTranscribing: speakerTranscribing,
@@ -1791,7 +1802,8 @@ class _QuickRecordingDetailScreenState
                 : _summaryTab(
                     recording: recording,
                     activeVersion: activeVersion,
-                    readyText: readyText,
+                    summaryVersion: summaryVersion,
+                    waitingForText: transcribing || recording.waitingForWatch,
                     busy: busy,
                   ),
           ),
@@ -1874,18 +1886,18 @@ class _QuickRecordingDetailScreenState
             leading: transcribing || diarizing || speakerTranscribing
                 ? const CupertinoActivityIndicator()
                 : isRecording
-                ? Icon(
-                    CupertinoIcons.waveform,
-                    size: 16,
-                    color: IosColors.blue,
-                  )
+                ? Icon(CupertinoIcons.waveform, size: 16, color: IosColors.blue)
                 : const Icon(
                     CupertinoIcons.arrow_2_circlepath,
                     size: 16,
                     color: Colors.orange,
                   ),
             title: backgroundPrimary,
-            subtitle: showSyncHint ? T('i18n.quick_recording_sync_hint') : null,
+            subtitle: showSyncHint
+                ? T('i18n.quick_recording_sync_hint')
+                : transcribing && !diarizing && !speakerTranscribing
+                ? 'SenseVoiceSmall'
+                : null,
           ),
         if (retry)
           _bannerContainer(
@@ -2020,56 +2032,29 @@ class _QuickRecordingDetailScreenState
     required List<QuickTimelineItem> timeline,
     required List<RecordingTextVersion> present,
     required RecordingTextVersion activeVersion,
-    required bool readyText,
+    required RecordingTextVersion? readableVersion,
+    required bool canCorrect,
+    required bool transcribing,
     required bool busy,
     required bool diarizing,
     required bool speakerTranscribing,
   }) {
     final canCompare = present.length >= 2;
-    final hasAnyOptimizeAction =
-        readyText ||
-        recording.hasAudio ||
-        (supportsSenseVoice &&
-            recording.canTranscribeSpeakers &&
-            !recording.hasSpeakerSegments &&
-            !diarizing &&
-            !speakerTranscribing);
+    final hasAnyOptimizeAction = canCorrect || recording.hasAudio;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (present.length >= 2 || readyText || hasAnyOptimizeAction)
+        if (canCompare || readableVersion != null || hasAnyOptimizeAction)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Row(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Expanded(
-                  child: canCompare
-                      ? SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              for (var i = 0; i < present.length; i++) ...[
-                                if (i > 0) const SizedBox(width: 6),
-                                _versionPill(
-                                  present,
-                                  present[i],
-                                  activeVersion,
-                                ),
-                              ],
-                            ],
-                          ),
-                        )
-                      : readyText
-                      ? Text(
-                          recordingVersionLabel(activeVersion),
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: IosColors.secondary,
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
                 if (canCompare) ...[
-                  const SizedBox(width: 8),
+                  for (final version in present)
+                    _versionPill(present, version, activeVersion),
                   _toolbarActionPill(
                     label: T('i18n.quick_compare_versions'),
                     selected: _compareMode,
@@ -2093,9 +2078,21 @@ class _QuickRecordingDetailScreenState
                       });
                     },
                   ),
+                ] else if (readableVersion != null) ...[
+                  Text(
+                    recordingVersionLabel(activeVersion),
+                    style: TextStyle(fontSize: 13, color: IosColors.secondary),
+                  ),
                 ],
-                if (hasAnyOptimizeAction) ...[
-                  const SizedBox(width: 6),
+                if (readableVersion != null)
+                  _toolbarActionPill(
+                    icon: CupertinoIcons.doc_text,
+                    label: T('i18n.quick_full_transcript'),
+                    selected: false,
+                    onPressed: () =>
+                        _openFullTranscript(recording, readableVersion),
+                  ),
+                if (hasAnyOptimizeAction)
                   _toolbarActionPill(
                     icon: CupertinoIcons.wand_stars,
                     label: T('i18n.quick_optimize_transcript'),
@@ -2104,12 +2101,13 @@ class _QuickRecordingDetailScreenState
                         ? null
                         : () => _showOptimizeSheet(
                             recording: recording,
-                            readyText: readyText,
+                            canCorrect: canCorrect,
+                            waitingForText:
+                                transcribing || recording.waitingForWatch,
                             diarizing: diarizing,
                             speakerTranscribing: speakerTranscribing,
                           ),
                   ),
-                ],
               ],
             ),
           ),
@@ -2122,6 +2120,7 @@ class _QuickRecordingDetailScreenState
               timeline[index],
               present,
               activeVersion,
+              transcribing: transcribing,
             ),
           ),
         ),
@@ -2183,7 +2182,7 @@ class _QuickRecordingDetailScreenState
     required bool selected,
     required VoidCallback? onPressed,
   }) => CupertinoButton(
-    minimumSize: const Size(36, 32),
+    minimumSize: const Size(44, 44),
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
     color: selected ? IosColors.blue.withValues(alpha: .14) : IosColors.surface,
     borderRadius: BorderRadius.circular(12),
@@ -2201,14 +2200,16 @@ class _QuickRecordingDetailScreenState
           ),
           const SizedBox(width: 4),
         ],
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: onPressed == null
-                ? IosColors.secondary
-                : (selected ? IosColors.blue : IosColors.label),
+        Flexible(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: onPressed == null
+                  ? IosColors.secondary
+                  : (selected ? IosColors.blue : IosColors.label),
+            ),
           ),
         ),
       ],
@@ -2217,7 +2218,8 @@ class _QuickRecordingDetailScreenState
 
   Future<void> _showOptimizeSheet({
     required QuickRecording recording,
-    required bool readyText,
+    required bool canCorrect,
+    required bool waitingForText,
     required bool diarizing,
     required bool speakerTranscribing,
   }) async {
@@ -2234,61 +2236,83 @@ class _QuickRecordingDetailScreenState
           color: IosColors.background,
           child: SafeArea(
             top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                IosSection(
-                  title: T('i18n.quick_optimize_sheet_title'),
-                  children: [
-                    IosRow(
-                      title: T('i18n.quick_correct_text'),
-                      subtitle: readyText
-                          ? T('i18n.quick_correct_text_short_hint')
-                          : T('i18n.quick_correction_no_speech'),
-                      leading: const Icon(CupertinoIcons.wand_stars),
-                      onTap: readyText
-                          ? () => Navigator.pop(sheet, 'correct')
-                          : null,
-                    ),
-                    if (supportsSenseVoice && recording.hasAudio)
-                      IosRow(
-                        title: T('i18n.quick_qwen_retranscribe'),
-                        subtitle: T('i18n.quick_qwen_short_hint'),
-                        leading: const Icon(
-                          CupertinoIcons.device_phone_portrait,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  IosSection(
+                    title: T('i18n.quick_optimize_sheet_title'),
+                    children: [
+                      Semantics(
+                        button: true,
+                        enabled: canCorrect,
+                        child: Opacity(
+                          opacity: canCorrect ? 1 : .65,
+                          child: IosRow(
+                            title: T('i18n.quick_correct_text'),
+                            titleMaxLines: 2,
+                            subtitle: T(
+                              canCorrect
+                                  ? 'i18n.quick_correct_text_short_hint'
+                                  : waitingForText
+                                  ? 'i18n.quick_correction_waiting_for_text'
+                                  : 'i18n.quick_correction_unavailable',
+                            ),
+                            subtitleMaxLines: 3,
+                            leading: const Icon(CupertinoIcons.wand_stars),
+                            chevron: canCorrect,
+                            onTap: canCorrect
+                                ? () => Navigator.pop(sheet, 'correct')
+                                : null,
+                          ),
                         ),
-                        onTap: () => Navigator.pop(sheet, 'qwen'),
                       ),
-                    if (recording.hasAudio)
-                      IosRow(
-                        title: T('i18n.quick_cloud_retranscribe'),
-                        subtitle: T('i18n.quick_cloud_short_hint'),
-                        leading: const Icon(CupertinoIcons.cloud_upload),
-                        onTap: () => Navigator.pop(sheet, 'cloud'),
+                      if (supportsSenseVoice && recording.hasAudio)
+                        IosRow(
+                          title: T('i18n.quick_qwen_retranscribe'),
+                          titleMaxLines: 2,
+                          subtitle: T('i18n.quick_qwen_short_hint'),
+                          subtitleMaxLines: 3,
+                          leading: const Icon(
+                            CupertinoIcons.device_phone_portrait,
+                          ),
+                          onTap: () => Navigator.pop(sheet, 'qwen'),
+                        ),
+                      if (recording.hasAudio)
+                        IosRow(
+                          title: T('i18n.quick_cloud_retranscribe'),
+                          titleMaxLines: 2,
+                          subtitle: T('i18n.quick_cloud_short_hint'),
+                          subtitleMaxLines: 3,
+                          leading: const Icon(CupertinoIcons.cloud_upload),
+                          onTap: () => Navigator.pop(sheet, 'cloud'),
+                        ),
+                      if (canIdentifySpeakers)
+                        IosRow(
+                          title: T('i18n.quick_speakers_identify'),
+                          titleMaxLines: 2,
+                          subtitle: T('i18n.quick_speakers_short_hint'),
+                          subtitleMaxLines: 3,
+                          leading: const Icon(CupertinoIcons.person_2),
+                          onTap: () => Navigator.pop(sheet, 'speakers'),
+                        ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: CupertinoButton(
+                      color: IosColors.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      onPressed: () => Navigator.pop(sheet),
+                      child: Text(
+                        T('i18n.cancel'),
+                        style: TextStyle(color: IosColors.blue),
                       ),
-                    if (canIdentifySpeakers)
-                      IosRow(
-                        title: T('i18n.quick_speakers_identify'),
-                        subtitle: T('i18n.quick_speakers_short_hint'),
-                        leading: const Icon(CupertinoIcons.person_2),
-                        onTap: () => Navigator.pop(sheet, 'speakers'),
-                      ),
-                  ],
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: CupertinoButton(
-                    color: IosColors.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    onPressed: () => Navigator.pop(sheet),
-                    child: Text(
-                      T('i18n.cancel'),
-                      style: TextStyle(color: IosColors.blue),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -2310,7 +2334,8 @@ class _QuickRecordingDetailScreenState
   Widget _summaryTab({
     required QuickRecording recording,
     required RecordingTextVersion activeVersion,
-    required bool readyText,
+    required RecordingTextVersion? summaryVersion,
+    required bool waitingForText,
     required bool busy,
   }) {
     final summary = recording.summary;
@@ -2337,36 +2362,36 @@ class _QuickRecordingDetailScreenState
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    T('i18n.quick_recording_ai_summary'),
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      color: IosColors.label,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    readyText
-                        ? T('i18n.quick_summary_empty_hint')
-                        : T('i18n.quick_recording_no_text_in_range'),
+                    summaryVersion != null
+                        ? F('i18n.quick_summary_empty_hint', [
+                            recordingVersionLabel(summaryVersion),
+                          ])
+                        : T(
+                            waitingForText
+                                ? 'i18n.quick_summary_waiting_for_text'
+                                : 'i18n.quick_summary_no_text',
+                          ),
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 13, color: IosColors.secondary),
                   ),
-                  const SizedBox(height: 16),
-                  CupertinoButton.filled(
-                    onPressed: _activeJob == _ActiveRecordingJob.summary
-                        ? _cancelActiveJob
-                        : (!busy && readyText)
-                        ? () => _summarize(recording)
-                        : null,
-                    child: Text(
-                      T(
-                        _activeJob == _ActiveRecordingJob.summary
-                            ? 'i18n.quick_recording_cancel_summary'
-                            : 'i18n.quick_recording_generate_summary',
+                  if (summaryVersion != null ||
+                      _activeJob == _ActiveRecordingJob.summary) ...[
+                    const SizedBox(height: 16),
+                    CupertinoButton.filled(
+                      onPressed: _activeJob == _ActiveRecordingJob.summary
+                          ? _cancelActiveJob
+                          : (!busy && summaryVersion != null)
+                          ? () => _summarize(recording, summaryVersion)
+                          : null,
+                      child: Text(
+                        T(
+                          _activeJob == _ActiveRecordingJob.summary
+                              ? 'i18n.quick_recording_cancel_summary'
+                              : 'i18n.quick_recording_generate_summary',
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             )
@@ -2388,7 +2413,8 @@ class _QuickRecordingDetailScreenState
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            '${summary.model} · ${formatRecordingDuration(summary.startMs)} – ${formatRecordingDuration(summary.endMs)}',
+                            '${recordingVersionLabel(summary.version)} · ${summary.model} · '
+                            '${formatRecordingDuration(summary.startMs)} – ${formatRecordingDuration(summary.endMs)}',
                             style: TextStyle(
                               fontSize: 12,
                               color: IosColors.secondary,
@@ -2428,8 +2454,8 @@ class _QuickRecordingDetailScreenState
                         borderRadius: BorderRadius.circular(12),
                         onPressed: _activeJob == _ActiveRecordingJob.summary
                             ? _cancelActiveJob
-                            : (!busy && readyText)
-                            ? () => _summarize(recording)
+                            : (!busy && summaryVersion != null)
+                            ? () => _summarize(recording, summaryVersion)
                             : null,
                         child: Text(
                           T(
@@ -2505,7 +2531,9 @@ class _QuickRecordingDetailScreenState
                           if (_isSeekingSlider) {
                             setState(() => _playheadMs = value.round());
                           } else {
-                            unawaited(_seekToTimeline(recording, value.round()));
+                            unawaited(
+                              _seekToTimeline(recording, value.round()),
+                            );
                           }
                         },
                         onChangeEnd: (value) {
@@ -2518,16 +2546,23 @@ class _QuickRecordingDetailScreenState
                 ),
               Row(
                 children: [
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(36, 36),
-                    onPressed: () => _togglePlay(recording),
-                    child: Icon(
+                  Tooltip(
+                    message: T(
                       _isPlaying
-                          ? CupertinoIcons.pause_circle_fill
-                          : CupertinoIcons.play_circle_fill,
-                      size: 32,
-                      color: IosColors.blue,
+                          ? 'i18n.quick_pause_audio'
+                          : 'i18n.quick_play_audio',
+                    ),
+                    child: CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(44, 44),
+                      onPressed: () => _togglePlay(recording),
+                      child: Icon(
+                        _isPlaying
+                            ? CupertinoIcons.pause_circle_fill
+                            : CupertinoIcons.play_circle_fill,
+                        size: 32,
+                        color: IosColors.blue,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -2539,25 +2574,28 @@ class _QuickRecordingDetailScreenState
                     ),
                   ),
                   const Spacer(),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    minimumSize: Size.zero,
-                    color: _skipSilence
-                        ? IosColors.blue.withValues(alpha: 0.14)
-                        : IosColors.background,
-                    borderRadius: BorderRadius.circular(14),
-                    onPressed: () =>
-                        setState(() => _skipSilence = !_skipSilence),
-                    child: Text(
-                      T('i18n.quick_skip_silence'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: _skipSilence
-                            ? IosColors.blue
-                            : IosColors.secondary,
+                  Semantics(
+                    toggled: _skipSilence,
+                    child: CupertinoButton(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      minimumSize: const Size(44, 44),
+                      color: _skipSilence
+                          ? IosColors.blue.withValues(alpha: 0.14)
+                          : IosColors.background,
+                      borderRadius: BorderRadius.circular(14),
+                      onPressed: () =>
+                          setState(() => _skipSilence = !_skipSilence),
+                      child: Text(
+                        T('i18n.quick_skip_silence'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _skipSilence
+                              ? IosColors.blue
+                              : IosColors.secondary,
+                        ),
                       ),
                     ),
                   ),
@@ -2605,8 +2643,9 @@ class _QuickRecordingDetailScreenState
     QuickRecording recording,
     QuickTimelineItem item,
     List<RecordingTextVersion> present,
-    RecordingTextVersion activeVersion,
-  ) => switch (item) {
+    RecordingTextVersion activeVersion, {
+    required bool transcribing,
+  }) => switch (item) {
     TimelineGapItem() => _gapRow(item),
     TimelineSilenceGroup() => _silenceGroupRow(
       recording,
@@ -2619,6 +2658,7 @@ class _QuickRecordingDetailScreenState
       item.part,
       present,
       activeVersion,
+      hidePending: transcribing,
     ),
   };
 
@@ -2780,10 +2820,18 @@ class _QuickRecordingDetailScreenState
     QuickRecording recording,
     QuickRecordingPart part,
     List<RecordingTextVersion> present,
-    RecordingTextVersion activeVersion,
-  ) {
+    RecordingTextVersion activeVersion, {
+    bool hidePending = false,
+  }) {
     final isCurrent = _playingPartIndex == part.index;
     final comparing = _compareMode && present.length >= 2;
+    final showBody =
+        comparing ||
+        !hidePending ||
+        activeVersion != RecordingTextVersion.local ||
+        !part.hasAudio ||
+        part.transcript != null ||
+        part.hasText(activeVersion);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: DecoratedBox(
@@ -2826,20 +2874,21 @@ class _QuickRecordingDetailScreenState
                   : null,
               chevron: false,
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-              child: comparing
-                  ? Column(
-                      spacing: 7,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final version in present)
-                          if (_visibleVersions.contains(version))
-                            _versionRow(context, part, version),
-                      ],
-                    )
-                  : _singleVersionContent(context, part, activeVersion),
-            ),
+            if (showBody)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                child: comparing
+                    ? Column(
+                        spacing: 7,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final version in present)
+                            if (_visibleVersions.contains(version))
+                              _versionRow(context, part, version),
+                        ],
+                      )
+                    : _singleVersionContent(context, part, activeVersion),
+              ),
           ],
         ),
       ),
@@ -3048,7 +3097,7 @@ class _RecordingActivityBarPainter extends CustomPainter {
         final width = (part.durationMs / totalMs) * size.width;
         canvas.drawRect(
           Rect.fromLTWH(left, 0, width, size.height),
-          Paint()..color = IosColors.blue.withValues(alpha: 0.45),
+          Paint()..color = IosColors.secondary.withValues(alpha: 0.35),
         );
         continue;
       }
@@ -3056,8 +3105,8 @@ class _RecordingActivityBarPainter extends CustomPainter {
         final left = ((part.offsetMs + span.startMs) / totalMs) * size.width;
         final width = ((span.endMs - span.startMs) / totalMs) * size.width;
         final color = switch (span.kind) {
-          'speech' => IosColors.blue,
-          'ambient' => IosColors.secondary.withValues(alpha: 0.6),
+          'speech' => IosColors.secondary.withValues(alpha: 0.65),
+          'ambient' => IosColors.secondary.withValues(alpha: 0.35),
           _ => IosColors.separator.withValues(alpha: 0.5),
         };
         canvas.drawRect(

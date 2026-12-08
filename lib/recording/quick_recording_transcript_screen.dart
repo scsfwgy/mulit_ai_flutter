@@ -130,11 +130,7 @@ class _QuickRecordingTranscriptScreenState
       children.add(
         TextSpan(
           text: turn.text,
-          style: TextStyle(
-            fontSize: 15,
-            color: IosColors.label,
-            height: 1.5,
-          ),
+          style: TextStyle(fontSize: 15, color: IosColors.label, height: 1.5),
         ),
       );
     }
@@ -191,16 +187,15 @@ class _QuickRecordingTranscriptScreenState
     listenable: widget.library,
     builder: (context, _) {
       final recording = widget.library.byId(widget.id);
-      final segmentedVersions = [
-        RecordingTextVersion.local,
-        if (supportsSenseVoice || (recording?.hasQwen ?? false))
-          RecordingTextVersion.qwen,
-        RecordingTextVersion.corrected,
-        RecordingTextVersion.cloud,
-      ];
+      final segmentedVersions = RecordingTextVersion.values
+          .where(
+            (version) =>
+                recording?.parts.any((part) => part.hasText(version)) ?? false,
+          )
+          .toList();
       final currentVersion = segmentedVersions.contains(_version)
           ? _version
-          : RecordingTextVersion.local;
+          : segmentedVersions.firstOrNull ?? _version;
       final structuredTurns = recording == null
           ? const <RecordingSpeakerTurn>[]
           : quickRecordingSpeakerTurns(recording, currentVersion);
@@ -228,21 +223,30 @@ class _QuickRecordingTranscriptScreenState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: CupertinoSlidingSegmentedControl<RecordingTextVersion>(
-                  groupValue: currentVersion,
-                  children: {
-                    for (final version in segmentedVersions)
-                      version: Text(recordingVersionLabel(version)),
-                  },
-                  onValueChanged: (version) {
-                    if (version != null) {
-                      setState(() => _version = version);
-                    }
-                  },
+              if (segmentedVersions.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: segmentedVersions.length == 1
+                      ? Text(
+                          recordingVersionLabel(currentVersion),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: IosColors.secondary,
+                          ),
+                        )
+                      : CupertinoSlidingSegmentedControl<RecordingTextVersion>(
+                          groupValue: currentVersion,
+                          children: {
+                            for (final version in segmentedVersions)
+                              version: Text(recordingVersionLabel(version)),
+                          },
+                          onValueChanged: (version) {
+                            if (version != null) {
+                              setState(() => _version = version);
+                            }
+                          },
+                        ),
                 ),
-              ),
               if (statusRow != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),

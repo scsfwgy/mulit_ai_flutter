@@ -39,8 +39,14 @@ Future<T?> showAppModalPopup<T>({
   required BuildContext context,
   required WidgetBuilder builder,
 }) {
+  // Custom popup surfaces do not supply a default text style.
+  Widget buildPopup(BuildContext context) => DefaultTextStyle(
+    style: CupertinoTheme.of(context).textTheme.textStyle,
+    child: Builder(builder: builder),
+  );
+
   if (!isDesktopApp) {
-    return showCupertinoModalPopup<T>(context: context, builder: builder);
+    return showCupertinoModalPopup<T>(context: context, builder: buildPopup);
   }
   return showGeneralDialog<T>(
     context: context,
@@ -54,7 +60,7 @@ Future<T?> showAppModalPopup<T>({
           maxWidth: 560,
           maxHeight: MediaQuery.sizeOf(context).height - 48,
         ),
-        child: builder(context),
+        child: buildPopup(context),
       ),
     ),
   );
@@ -365,6 +371,7 @@ class IosRow extends StatelessWidget {
   const IosRow({
     super.key,
     required this.title,
+    this.titleMaxLines = 1,
     this.subtitle,
     this.subtitleMaxLines = 1,
     this.leading,
@@ -374,6 +381,7 @@ class IosRow extends StatelessWidget {
   });
 
   final String title;
+  final int titleMaxLines;
   final String? subtitle;
   final int subtitleMaxLines;
   final Widget? leading;
@@ -402,7 +410,7 @@ class IosRow extends StatelessWidget {
                 children: [
                   Text(
                     T(title),
-                    maxLines: 1,
+                    maxLines: titleMaxLines,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: IosColors.label, fontSize: 16),
                   ),

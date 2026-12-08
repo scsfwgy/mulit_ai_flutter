@@ -250,6 +250,9 @@ class QuickRecordingPart {
         RecordingTextVersion.cloud => cloud,
       };
 
+  bool hasText(RecordingTextVersion version) =>
+      text(version, useLocalFallback: false)?.trim().isNotEmpty ?? false;
+
   String? textForSummary(RecordingTextVersion version) {
     final localText = text(RecordingTextVersion.local, useLocalFallback: false);
     final qwenText = text(RecordingTextVersion.qwen, useLocalFallback: false);

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -646,9 +647,7 @@ void main() {
       RecordingTextVersion.qwen,
       RecordingTextVersion.corrected,
     });
-    await tester.tap(find.byIcon(CupertinoIcons.ellipsis_circle));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('查看全文'));
+    await tester.tap(find.text(T('i18n.quick_full_transcript')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('原始识别'));
     await tester.pumpAndSettle();
@@ -1092,6 +1091,19 @@ void main() {
       await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
       await tester.pumpAndSettle();
       expect(find.text('Qwen 离线转写'), findsOneWidget);
+      for (final key in [
+        'i18n.quick_optimize_sheet_title',
+        'i18n.quick_qwen_retranscribe',
+        'i18n.quick_qwen_short_hint',
+      ]) {
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: find.byType(CupertinoPopupSurface),
+            matching: find.text(T(key)),
+          ),
+        );
+        expect(paragraph.text.style?.decoration, TextDecoration.none);
+      }
 
       await tester.tap(find.text('Qwen 离线转写'));
       await tester.pumpAndSettle();
@@ -1402,6 +1414,83 @@ void main() {
   );
 
   testWidgets(
+    'a Qwen-only transcript is eligible for summary and named in confirmation',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = _FakeChatStore()
+        ..providerList.add(
+          const ProviderConfig(
+            id: 1,
+            name: 'Test provider',
+            baseUrl: 'https://example.invalid/v1',
+            model: 'summary-model',
+            protocol: ApiProtocol.openAi,
+          ),
+        )
+        ..providerKeys[1] = 'test';
+      final library = QuickRecordingLibrary()
+        ..loading = false
+        ..recordings = [
+          QuickRecording(
+            id: _id,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(_start),
+            phase: QuickRecordingPhase.finished,
+            expectedCount: 1,
+            parts: const [
+              QuickRecordingPart(
+                index: 0,
+                offsetMs: 0,
+                durationMs: 1000,
+                path: '/tmp/speech.m4a',
+                transcript: null,
+                qwen: 'Qwen 正文',
+              ),
+            ],
+          ),
+        ];
+      addTearDown(library.dispose);
+      var accessChecks = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(1.5),
+            ),
+            child: child!,
+          ),
+          home: QuickRecordingDetailScreen(
+            id: _id,
+            library: library,
+            recordingSettings: RecordingSettings(store),
+            summaryAccess: () async {
+              accessChecks++;
+              return false;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Qwen 正文'), findsOneWidget);
+      await tester.tap(find.text(T('i18n.quick_recording_ai_summary')));
+      await tester.pumpAndSettle();
+      final generate = find.text(T('i18n.quick_recording_generate_summary'));
+      await tester.tap(generate);
+      await tester.pumpAndSettle();
+      final dialog = find.byType(CupertinoAlertDialog);
+      expect(find.textContaining('使用「Qwen 转写」'), findsOneWidget);
+      expect(
+        find.textContaining('Test provider · summary-model'),
+        findsOneWidget,
+      );
+      await tester.tap(find.descendant(of: dialog, matching: generate));
+      await tester.pumpAndSettle();
+      expect(accessChecks, 1);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
     'QuickRecordingDetailScreen separates summary tab, copies active tab text, and hides chips for silence',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -1464,7 +1553,7 @@ void main() {
 
       await tester.tap(find.text(T('i18n.quick_recording_ai_summary')));
       await tester.pumpAndSettle();
-      expect(find.text(T('i18n.quick_recording_no_text_in_range')), findsOneWidget);
+      expect(find.text(T('i18n.quick_summary_no_text')), findsOneWidget);
 
       // Recording with transcript and existing summary supports both tabs & copy.
       final summaryLibrary = QuickRecordingLibrary()
@@ -1515,6 +1604,7 @@ void main() {
       await tester.tap(find.text(T('i18n.quick_recording_ai_summary')));
       await tester.pumpAndSettle();
       expect(find.text('这是总结正文'), findsOneWidget);
+      expect(find.text('复制'), findsOneWidget);
       await tester.tap(find.byIcon(CupertinoIcons.doc_on_doc));
       await tester.pumpAndSettle();
       expect(copied, '这是总结正文');
