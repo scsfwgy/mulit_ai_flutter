@@ -559,7 +559,7 @@ void main() {
       qwenInstalled = true;
       final settings = <String, String>{
         phoneLocalAsrSetting: qwenVoiceId,
-        'voice_asr_id': systemVoiceId,
+        'voice_asr_id': cloud.id,
         'voice_tts_id': systemVoiceId,
       };
       const dbChannel = MethodChannel('com.tekartik.sqflite');
@@ -720,7 +720,7 @@ void main() {
       );
       expect(await selectedPhoneAsrId(ChatStore.instance), senseVoiceId);
 
-      // Delete SenseVoiceSmall when Qwen is not installed: falls back to system voice.
+      // Removing the last local model restores the shared ASR selection.
       await tester.scrollUntilVisible(
         find.text(T('i18n.offline_model_sensevoice_title')),
         200,
@@ -733,7 +733,8 @@ void main() {
         find.text(F('i18n.offline_model_not_downloaded', ['228 MB'])),
         findsOneWidget,
       );
-      expect(await selectedPhoneAsrId(ChatStore.instance), systemVoiceId);
+      expect(await selectedPhoneAsrId(ChatStore.instance), cloud.id);
+      expect(await ChatStore.instance.setting('voice_asr_id'), cloud.id);
 
       // Selecting SenseVoiceSmall when not downloaded prompts download confirmation.
       await tester.ensureVisible(find.text(T('i18n.transcription_service')));

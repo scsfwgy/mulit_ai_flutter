@@ -468,20 +468,25 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     if (confirmed != true || !mounted) return;
     try {
       await SystemVoice.deleteOfflineModel(pack);
-      if (pack == OfflineModelPack.qwen && _asrId == qwenVoiceId) {
-        final hasSenseVoice =
-            _modelStatuses[OfflineModelPack.senseVoice]?.installed == true;
-        await ChatStore.instance.saveTranscriptionSelection(
-          hasSenseVoice ? senseVoiceId : systemVoiceId,
-          phoneLocal: hasSenseVoice,
-        );
-      } else if (pack == OfflineModelPack.senseVoice &&
-          _asrId == senseVoiceId) {
-        final hasQwen =
-            _modelStatuses[OfflineModelPack.qwen]?.installed == true;
-        await ChatStore.instance.saveTranscriptionSelection(
-          hasQwen ? qwenVoiceId : systemVoiceId,
-          phoneLocal: hasQwen,
+      final store = ChatStore.instance;
+      final currentAsr = await selectedPhoneAsrId(store);
+      final fallback = switch (pack) {
+        OfflineModelPack.qwen when currentAsr == qwenVoiceId => (
+          OfflineModelPack.senseVoice,
+          senseVoiceId,
+        ),
+        OfflineModelPack.senseVoice when currentAsr == senseVoiceId => (
+          OfflineModelPack.qwen,
+          qwenVoiceId,
+        ),
+        _ => null,
+      };
+      if (fallback != null) {
+        final statuses = await SystemVoice.offlineModelStatuses();
+        // The shared selection is also the Watch's ASR source.
+        await store.saveSetting(
+          phoneLocalAsrSetting,
+          statuses[fallback.$1]?.installed == true ? fallback.$2 : '0',
         );
       }
     } on VoiceException catch (error) {

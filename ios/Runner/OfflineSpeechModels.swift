@@ -17,7 +17,7 @@ actor OfflineSpeechModels {
           "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/",
         ]
         return [
-          Asset("model.int8.onnx", bases: bases, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+          Asset("model.int8.onnx", bases: bases, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51", parallelBytes: 239_233_841),
           Asset("tokens.txt", bases: bases, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
         ]
       case .qwen:
@@ -27,8 +27,8 @@ actor OfflineSpeechModels {
         ]
         return [
           Asset("conv_frontend.onnx", bases: bases, "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e"),
-          Asset("encoder.int8.onnx", bases: bases, "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9"),
-          Asset("decoder.int8.onnx", bases: bases, "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771"),
+          Asset("encoder.int8.onnx", bases: bases, "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9", parallelBytes: 182_491_662),
+          Asset("decoder.int8.onnx", bases: bases, "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771", parallelBytes: 755_914_231),
           Asset("tokenizer/merges.txt", bases: bases, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
           Asset("tokenizer/tokenizer_config.json", bases: bases, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
           Asset("tokenizer/vocab.json", bases: bases, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910")
@@ -57,11 +57,13 @@ actor OfflineSpeechModels {
     let name: String
     let sources: [String]
     let sha256: String
+    let parallelBytes: Int64?
 
-    init(_ name: String, bases: [String], _ sha256: String) {
+    init(_ name: String, bases: [String], _ sha256: String, parallelBytes: Int64? = nil) {
       self.name = name
       sources = bases.map { $0 + name }
       self.sha256 = sha256
+      self.parallelBytes = parallelBytes
     }
   }
 
@@ -220,7 +222,7 @@ actor OfflineSpeechModels {
           ))
           do {
             let outcome = try await ResumableAssetDownloader.download(
-              from: candidate, partFile: partFile
+              from: candidate, partFile: partFile, parallelBytes: asset.parallelBytes
             ) { written, expected in
               onProgress(DownloadProgress(
                 pack: pack, fileIndex: fileIndex, totalFiles: totalFiles,
@@ -245,6 +247,7 @@ actor OfflineSpeechModels {
               bytesWritten: written, bytesExpected: expected, verifying: true
             ))
             if try sha256(partFile) == asset.sha256 {
+              try Task.checkCancellation()
               if files.fileExists(atPath: target.path) { try? files.removeItem(at: target) }
               try files.moveItem(at: partFile, to: target)
               completed = true
@@ -268,6 +271,7 @@ actor OfflineSpeechModels {
       }
       if !completed { throw lastError }
     }
+    try Task.checkCancellation()
     if files.fileExists(atPath: folder.path) {
       _ = try files.replaceItemAt(folder, withItemAt: staging)
     } else {
@@ -280,6 +284,7 @@ actor OfflineSpeechModels {
     defer { try? file.close() }
     var digest = SHA256()
     while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+      try Task.checkCancellation()
       digest.update(data: chunk)
     }
     return digest.finalize().map { String(format: "%02x", $0) }.joined()
@@ -292,7 +297,162 @@ private enum ResumableOutcome: Sendable {
 }
 
 private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  private struct Slice: Sendable {
+    let bytes: Range<Int64>
+    let total: Int64
+
+    var length: Int64 { bytes.upperBound - bytes.lowerBound }
+  }
+
+  private struct SliceFile: Sendable {
+    let slice: Slice
+    let url: URL
+
+    func alreadyAssembled(_ prefix: Int64) -> Int64 {
+      max(0, min(prefix, slice.bytes.upperBound) - slice.bytes.lowerBound)
+    }
+  }
+
+  private final class SliceProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var written: [Int64]
+    private let prefix: Int64
+    private let total: Int64
+    private let report: @Sendable (Int64, Int64) -> Void
+
+    init(written: [Int64], prefix: Int64, total: Int64,
+         report: @escaping @Sendable (Int64, Int64) -> Void) {
+      self.written = written
+      self.prefix = prefix
+      self.total = total
+      self.report = report
+      report(prefix + written.reduce(0, +), total)
+    }
+
+    func update(_ index: Int, _ bytes: Int64) {
+      lock.lock()
+      defer { lock.unlock() }
+      written[index] = bytes
+      report(prefix + written.reduce(0, +), total)
+    }
+  }
+
+  private enum RangeFailure: Error { case unsupported }
+
+  static func download(
+    from url: URL,
+    partFile: URL,
+    parallelBytes: Int64?,
+    onProgress: @escaping @Sendable (Int64, Int64) -> Void
+  ) async throws -> ResumableOutcome {
+    if let total = parallelBytes {
+      let folder = partFile.appendingPathExtension("ranges")
+      let prefix = fileSize(partFile)
+      if prefix == total {
+        try removeRanges(folder)
+        return .downloaded(bytesWritten: total, bytesExpected: total)
+      }
+      if total - prefix >= 16 * 1024 * 1024 || FileManager.default.fileExists(atPath: folder.path) {
+        do {
+          try await downloadSlices(from: url, to: partFile, folder: folder, prefix: prefix,
+                                   total: total, onProgress: onProgress)
+          return .downloaded(bytesWritten: total, bytesExpected: total)
+        } catch RangeFailure.unsupported {
+          try Task.checkCancellation()
+          // A server that ignores the Range header can still serve the original sequential download.
+          try removeRanges(folder)
+        }
+      }
+    }
+    return try await download(from: url, partFile: partFile, slice: nil, onProgress: onProgress)
+  }
+
+  private static func fileSize(_ url: URL) -> Int64 {
+    ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+  }
+
+  private static func removeRanges(_ folder: URL) throws {
+    if FileManager.default.fileExists(atPath: folder.path) {
+      try FileManager.default.removeItem(at: folder)
+    }
+  }
+
+  private static func downloadSlices(
+    from url: URL, to partFile: URL, folder: URL, prefix: Int64, total: Int64,
+    onProgress: @escaping @Sendable (Int64, Int64) -> Void
+  ) async throws {
+    guard prefix < total else { throw RangeFailure.unsupported }
+    let files = FileManager.default
+    let plan = folder.appendingPathComponent("start")
+    let start: Int64
+    if let saved = try? String(contentsOf: plan, encoding: .utf8),
+       let restored = Int64(saved), restored >= 0, restored <= prefix {
+      start = restored
+    } else {
+      // Keep a prefix already downloaded by the previous single-request version.
+      try removeRanges(folder)
+      try files.createDirectory(at: folder, withIntermediateDirectories: true)
+      try String(prefix).write(to: plan, atomically: true, encoding: .utf8)
+      start = prefix
+    }
+
+    let count = 4
+    let remaining = total - start
+    let parts: [SliceFile] = (0..<count).compactMap { index in
+      let lower = start + remaining * Int64(index) / Int64(count)
+      let upper = start + remaining * Int64(index + 1) / Int64(count)
+      guard upper > max(lower, prefix) else { return nil }
+      return SliceFile(slice: Slice(bytes: lower..<upper, total: total),
+                       url: folder.appendingPathComponent("slice-\(index)"))
+    }
+    let progress = SliceProgress(written: parts.map {
+      max(0, min(fileSize($0.url), $0.slice.length) - $0.alreadyAssembled(prefix))
+    }, prefix: prefix, total: total, report: onProgress)
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for (index, part) in parts.enumerated() {
+        group.addTask {
+          let length = part.slice.length
+          let saved = fileSize(part.url)
+          if saved == length { return }
+          if saved > length { try files.removeItem(at: part.url) }
+          let result = try await download(from: url, partFile: part.url, slice: part.slice) { written, _ in
+            progress.update(index, max(0, written - part.alreadyAssembled(prefix)))
+          }
+          guard case .downloaded(let written, _) = result, written == length else {
+            throw URLError(.cannotDecodeContentData)
+          }
+        }
+      }
+      for try await _ in group {}
+    }
+    try Task.checkCancellation()
+
+    if !files.fileExists(atPath: partFile.path) {
+      files.createFile(atPath: partFile.path, contents: nil)
+    }
+    let output = try FileHandle(forWritingTo: partFile)
+    defer { try? output.close() }
+    guard try output.seekToEnd() == UInt64(prefix) else { throw URLError(.cannotWriteToFile) }
+    // Append in order and release each slice after syncing it to disk. A paused merge can resume
+    // from the file offset, without re-downloading the prefix or keeping a second full-size copy.
+    for part in parts {
+      try Task.checkCancellation()
+      let input = try FileHandle(forReadingFrom: part.url)
+      defer { try? input.close() }
+      try input.seek(toOffset: UInt64(part.alreadyAssembled(prefix)))
+      while let buffer = try input.read(upToCount: 1024 * 1024), !buffer.isEmpty {
+        try Task.checkCancellation()
+        try output.write(contentsOf: buffer)
+      }
+      try output.synchronize()
+      try files.removeItem(at: part.url)
+    }
+    guard fileSize(partFile) == total else { throw URLError(.cannotWriteToFile) }
+    try removeRanges(folder)
+  }
+
   private let partFile: URL
+  private let slice: Slice?
   private let onProgress: @Sendable (Int64, Int64) -> Void
   private let lock = NSLock()
   private var continuation: CheckedContinuation<ResumableOutcome, Error>?
@@ -308,17 +468,19 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
   private var bytesExpected: Int64 = -1
   private var lastReport = Date.distantPast
 
-  private init(partFile: URL, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+  private init(partFile: URL, slice: Slice?, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
     self.partFile = partFile
+    self.slice = slice
     self.onProgress = onProgress
   }
 
-  static func download(
+  private static func download(
     from url: URL,
     partFile: URL,
+    slice: Slice?,
     onProgress: @escaping @Sendable (Int64, Int64) -> Void
   ) async throws -> ResumableOutcome {
-    let downloader = ResumableAssetDownloader(partFile: partFile, onProgress: onProgress)
+    let downloader = ResumableAssetDownloader(partFile: partFile, slice: slice, onProgress: onProgress)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         downloader.start(url: url, continuation: continuation)
@@ -329,7 +491,7 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
   }
 
   private func start(url: URL, continuation: CheckedContinuation<ResumableOutcome, Error>) {
-    let offset = (try? FileManager.default.attributesOfItem(atPath: partFile.path)[.size] as? NSNumber)?.int64Value ?? 0
+    let offset = Self.fileSize(partFile)
     lock.lock()
     if cancelled {
       lock.unlock()
@@ -341,7 +503,11 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     bytesWritten = offset
     var request = URLRequest(url: url)
     request.cachePolicy = .reloadIgnoringLocalCacheData
-    if offset > 0 {
+    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    if let slice {
+      request.setValue("bytes=\(slice.bytes.lowerBound + offset)-\(slice.bytes.upperBound - 1)",
+                       forHTTPHeaderField: "Range")
+    } else if offset > 0 {
       request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
     }
     let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
@@ -368,14 +534,15 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     pending?.resume(throwing: CancellationError())
   }
 
-  private static func parseContentRange(_ header: String?) -> (start: Int64, total: Int64?)? {
+  private static func parseContentRange(_ header: String?) -> (start: Int64, end: Int64, total: Int64?)? {
     guard let header, header.lowercased().hasPrefix("bytes ") else { return nil }
     let body = header.dropFirst(6).trimmingCharacters(in: .whitespaces)
     let parts = body.split(separator: "/", maxSplits: 1)
     guard parts.count == 2 else { return nil }
     let span = parts[0].split(separator: "-", maxSplits: 1)
-    guard span.count == 2, let start = Int64(span[0]) else { return nil }
-    return (start, Int64(parts[1]))
+    guard span.count == 2, let start = Int64(span[0]), let end = Int64(span[1]),
+          start >= 0, end >= start else { return nil }
+    return (start, end, Int64(parts[1]))
   }
 
   func urlSession(
@@ -394,6 +561,22 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
       completionHandler(.cancel)
       return
     }
+    if let slice {
+      let range = Self.parseContentRange(http?.value(forHTTPHeaderField: "Content-Range"))
+      let valid = status == 206 && range?.start == slice.bytes.lowerBound + offset
+        && range?.end == slice.bytes.upperBound - 1 && range?.total == slice.total
+        && (response.expectedContentLength < 0 || response.expectedContentLength == slice.length - offset)
+      guard valid else {
+        lock.lock()
+        responseError = (status == 200 || status == 206 || status == 416)
+          ? RangeFailure.unsupported : URLError(.badServerResponse)
+        lock.unlock()
+        completionHandler(.cancel)
+        return
+      }
+      openPart(offset: offset, expected: slice.length, completionHandler: completionHandler)
+      return
+    }
     if status == 206 && offset > 0 {
       guard let parsed = Self.parseContentRange(http?.value(forHTTPHeaderField: "Content-Range")),
             parsed.start == offset else {
@@ -403,24 +586,8 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
         completionHandler(.cancel)
         return
       }
-      do {
-        let handle = try FileHandle(forWritingTo: partFile)
-        try handle.seekToEnd()
-        let expected = parsed.total ?? (response.expectedContentLength > 0 ? offset + response.expectedContentLength : -1)
-        lock.lock()
-        fileHandle = handle
-        bytesWritten = offset
-        bytesExpected = expected
-        lastReport = Date()
-        lock.unlock()
-        onProgress(offset, expected)
-        completionHandler(.allow)
-      } catch {
-        lock.lock()
-        writeError = error
-        lock.unlock()
-        completionHandler(.cancel)
-      }
+      let expected = parsed.total ?? (response.expectedContentLength > 0 ? offset + response.expectedContentLength : -1)
+      openPart(offset: offset, expected: expected, completionHandler: completionHandler)
       return
     }
     if status == 416 && offset > 0 {
@@ -437,21 +604,28 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
       completionHandler(.cancel)
       return
     }
+    openPart(offset: 0, expected: response.expectedContentLength, completionHandler: completionHandler)
+  }
+
+  private func openPart(offset: Int64, expected: Int64,
+                        completionHandler: (URLSession.ResponseDisposition) -> Void) {
     do {
-      try FileManager.default.createDirectory(
-        at: partFile.deletingLastPathComponent(),
-        withIntermediateDirectories: true
-      )
-      FileManager.default.createFile(atPath: partFile.path, contents: nil)
+      if !FileManager.default.fileExists(atPath: partFile.path) {
+        FileManager.default.createFile(atPath: partFile.path, contents: nil)
+      }
       let handle = try FileHandle(forWritingTo: partFile)
-      let expected = response.expectedContentLength
+      if offset == 0 {
+        try handle.truncate(atOffset: 0)
+      } else if try handle.seekToEnd() != UInt64(offset) {
+        throw URLError(.cannotWriteToFile)
+      }
       lock.lock()
       fileHandle = handle
-      bytesWritten = 0
+      bytesWritten = offset
       bytesExpected = expected
       lastReport = Date()
       lock.unlock()
-      onProgress(0, expected)
+      onProgress(offset, expected)
       completionHandler(.allow)
     } catch {
       lock.lock()
@@ -466,9 +640,11 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     let handle = fileHandle
     let isCancelled = cancelled
     let hasError = writeError != nil || responseError != nil
+    let exceedsSlice = slice.map { bytesWritten + Int64(data.count) > $0.length } ?? false
     lock.unlock()
     guard let handle, !isCancelled, !hasError else { return }
     do {
+      if exceedsSlice { throw URLError(.badServerResponse) }
       try handle.write(contentsOf: data)
       let now = Date()
       lock.lock()

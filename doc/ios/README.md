@@ -170,17 +170,18 @@ xcrun swiftc -swift-version 5 -parse-as-library \
 - 验证：216 项 Flutter 测试（含默认值、旧选择、Android 隔离、配置快照、原生桥接错误与 iOS 选择页），原生 Watch 协议与 Markdown 测试；iOS/watchOS Debug 配对模拟器构建及启动通过。独立新安装模拟器的四项设置已核对为系统识别、系统朗读、手机自动朗读关闭、Watch 自动朗读关闭。最终静态分析无问题，Android Debug APK 构建通过；官网本地隐私源码三语更新的 91 项测试通过，尚未发布线上。
 - 真机未验收：中文/英文识别质量、设备音色、扬声器/耳机、权限拒绝与恢复、真实模型请求、锁屏/后台、配对与断连。模拟器启动与编译不代替这些证据。
 
-## iPhone 本地转写（SenseVoiceSmall）
+## iPhone 离线语音转写
 
-- 在「语音服务 → 语音识别服务」选择「SenseVoiceSmall（离线）」。iPhone 支持普通话、粤语、英语、日语和韩语自动识别，沿用长按松手发送或向右上滑转文字后确认。音频以 16 kHz 单声道 PCM 在进程内交给模型，转写无需网络或语音服务密钥。发送文字消息仍使用所选聊天模型。
-- iPhone 的离线转写选择独立于手表的识别来源。旧版设置和苹果系统语音默认值保留。离线转写失败时提示重试或手动切换服务。
-- CocoaPods 首次构建下载并校验 SherpaOnnxC 和阿里巴巴集团的 SenseVoiceSmall INT8。约 239 MB 的模型权重随 iPhone 安装包提供。模型来源见 [FunAudioLLM/SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)，量化权重由 [sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/sense-voice/) 提供。
+- 在「语音服务 → 离线语音模型」按需下载 SenseVoiceSmall（约 239 MB）、Qwen3-ASR 0.6B（约 1 GB）或说话人识别模型（约 34 MB）。大权重最多同时请求四个 HTTP Range 分段，支持暂停和续传。服务端无法提供所需的分段时走单路下载，安装前逐文件校验 SHA-256。
+- 在「语音服务 → 语音识别服务」选择已下载的模型。转写在 iPhone 本机完成，无需网络或语音服务密钥。SenseVoiceSmall 自动识别普通话、粤语、英语、日语和韩语。仍可长按后松手发送，或向右上滑转文字后确认。把文字发送给聊天模型仍沿用聊天服务的计费规则。
+- 手机离线识别选择独立于手表。删除正在用的离线模型时，优先切到另一个已下载的离线模型，否则恢复原来的识别来源。
+- 权重来源见 [SenseVoiceSmall INT8](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17)、[Qwen3-ASR 0.6B INT8](https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25) 和 [sherpa-onnx 说话人分离](https://k2-fsa.github.io/sherpa/onnx/speaker-diarization/index.html)。
 
 ## Apple Watch 随手录音
 
 - Apple Watch 从「设置 → 随手录音」或表盘「随手录音」进入录音专页，在专页开始、暂停、继续或结束录音。全彩表盘用红色录音图标表示正在录音，统一着色表盘用同一个录音图标表示。手表约每 25 秒封存一个 AAC 片段，聊天录音与随手录音轮流使用麦克风。
 - 手表将片段和录制状态各自加入 WatchConnectivity 队列。iPhone 校验文件后落盘，手表收到确认后才释放本地副本。断连后已封存的片段留在手表。来电或音频会话中断会标记为可继续；进程被终止时，已封存的片段可恢复。
-- iPhone 录音库按本地开始日期分组，每天汇总录音次数和已同步的录音时长，可筛选具体日期。详情按片段对照原始识别、文字校验和云端转写，支持隐藏版本、查看全文及复制。云端重新转写按完整片段选择，确认界面列出将上传的时间区间、总时长和费用提示。删除整条录音时，删除标记拦住迟到的音频和转写结果。
+- iPhone 录音库按本地开始日期分组，每天汇总录音次数和已同步的录音时长，可筛选具体日期。详情按片段对照 SenseVoiceSmall、Qwen 离线转写、文字校验和云端转写，支持隐藏版本、查看全文及复制。完整录音可在全文页按说话人转写，同一录音内跨片段沿用说话人编号。云端重新转写按完整片段选择，确认界面列出将上传的时间区间、总时长和费用提示。删除整条录音时，删除标记拦住迟到的音频和转写结果。
 - 真机验收包括录音中回表盘再打开专页后仍在同一次录音中、Apple Watch 放下手腕、离开手机、抬腕暂停及继续、重连补传、iPhone 断网转写和联网总结，以及双方原有聊天。系统中断和强制结束时，未封存的片段可能无法恢复。
 
 ## 分享扩展与本机签名（2026-10-26）
