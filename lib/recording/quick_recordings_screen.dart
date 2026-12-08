@@ -878,13 +878,13 @@ class _QuickRecordingDetailScreenState
       final chosen = recording.parts
           .where(
             (part) =>
-                (part.transcript?.trim().isNotEmpty ?? false) &&
+                part.correctionSource != null &&
                 part.offsetMs < range.end &&
                 part.endMs > range.start,
           )
           .toList();
       if (chosen.isEmpty) {
-        setState(() => _error = T('i18n.quick_recording_no_text_in_range'));
+        setState(() => _error = T('i18n.quick_correction_no_speech'));
         return;
       }
       if (!await widget.summaryAccess() || !mounted || _canceled) return;
@@ -904,6 +904,16 @@ class _QuickRecordingDetailScreenState
           RecordingTextVersion.corrected,
           batch,
         ),
+        onProgress: (done, total) {
+          if (mounted && !_canceled) {
+            setState(
+              () => _jobProgress = F('i18n.quick_correction_progress', [
+                done,
+                total,
+              ]),
+            );
+          }
+        },
       );
       if (mounted && !_canceled) {
         setState(() {
@@ -912,7 +922,12 @@ class _QuickRecordingDetailScreenState
         });
       }
     } on ApiException catch (error) {
-      if (mounted && !_canceled) setState(() => _error = error.message);
+      if (mounted && !_canceled) {
+        setState(() {
+          _error = error.message;
+          _showSettingsShortcut = true;
+        });
+      }
     } on Exception {
       if (mounted && !_canceled) {
         setState(() => _error = T('i18n.quick_correction_failed'));
@@ -1612,6 +1627,9 @@ class _QuickRecordingDetailScreenState
           leading: _activeJob == _ActiveRecordingJob.correction
               ? const CupertinoActivityIndicator()
               : const Icon(CupertinoIcons.wand_stars),
+          subtitle: _activeJob == _ActiveRecordingJob.correction
+              ? _jobProgress
+              : null,
           onTap: _activeJob == _ActiveRecordingJob.correction
               ? _cancelActiveJob
               : (!busy && readyText)
@@ -1834,11 +1852,18 @@ class _QuickRecordingDetailScreenState
   Widget _partRow(QuickRecording recording, QuickRecordingPart part) {
     final isCurrent = _playingPartIndex == part.index;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: ColoredBox(
-        color: isCurrent
-            ? IosColors.blue.withValues(alpha: 0.08)
-            : IosColors.surface,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: IosColors.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            width: isCurrent ? 1 : .5,
+            color: isCurrent
+                ? IosColors.blue.withValues(alpha: .55)
+                : IosColors.separator,
+          ),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1868,10 +1893,18 @@ class _QuickRecordingDetailScreenState
                   : null,
               chevron: false,
             ),
-            for (final version in RecordingTextVersion.values)
-              if (_visibleVersions.contains(version))
-                _versionRow(part, version),
-            Divider(height: .5, color: IosColors.separator),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Column(
+                spacing: 7,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final version in RecordingTextVersion.values)
+                    if (_visibleVersions.contains(version))
+                      _versionRow(part, version),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -1879,42 +1912,91 @@ class _QuickRecordingDetailScreenState
   }
 
   Widget _versionRow(QuickRecordingPart part, RecordingTextVersion version) {
-    final text = part.text(version, useLocalFallback: false);
+    final text = part.text(version, useLocalFallback: false)?.trim();
+    final hasText = text != null && text.isNotEmpty;
     final failed = version == RecordingTextVersion.cloud && part.cloudFailed;
-    final status = switch (version) {
-      RecordingTextVersion.local when text == null =>
+    final status = switch ((version, text)) {
+      (_, _) when failed => 'i18n.quick_cloud_clip_failed',
+      (_, _) when hasText => null,
+      (RecordingTextVersion.local, null) =>
         part.hasAudio
             ? 'i18n.quick_recording_pending'
             : 'i18n.quick_part_audio_removed_pending',
-      RecordingTextVersion.corrected when text == null =>
-        'i18n.quick_correction_pending',
-      RecordingTextVersion.cloud when text == null =>
-        'i18n.quick_cloud_not_transcribed',
+      (RecordingTextVersion.corrected, null)
+          when part.transcript != null && part.correctionSource == null =>
+        'i18n.quick_correction_clip_no_speech',
+      (RecordingTextVersion.corrected, null) => 'i18n.quick_correction_pending',
+      (RecordingTextVersion.cloud, null) => 'i18n.quick_cloud_not_transcribed',
       _ => 'i18n.quick_recording_no_speech',
     };
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(55, 0, 14, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            recordingVersionLabel(version),
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: IosColors.secondary,
+    final primary = hasText && version == RecordingTextVersion.corrected;
+    final color = primary ? IosColors.blue : IosColors.secondary;
+    final icon = switch (version) {
+      RecordingTextVersion.local => CupertinoIcons.waveform,
+      RecordingTextVersion.corrected => CupertinoIcons.checkmark_seal,
+      RecordingTextVersion.cloud => CupertinoIcons.cloud,
+    };
+    return DecoratedBox(
+      key: ValueKey((part.index, version)),
+      decoration: BoxDecoration(
+        color: primary
+            ? Color.alphaBlend(
+                IosColors.blue.withValues(alpha: .09),
+                IosColors.surface,
+              )
+            : IosColors.background,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 14, color: color),
+                    const SizedBox(width: 5),
+                    Text(
+                      recordingVersionLabel(version),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: color,
+                      ),
+                    ),
+                  ],
+                ),
+                if (status != null)
+                  Text(
+                    T(status),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: failed
+                          ? IosColors.destructive
+                          : IosColors.secondary,
+                    ),
+                  ),
+              ],
             ),
-          ),
-          if (failed)
-            Text(
-              T('i18n.quick_cloud_clip_failed'),
-              style: const TextStyle(color: CupertinoColors.systemRed),
-            ),
-          if (text?.trim().isNotEmpty == true)
-            Text(text!)
-          else if (!failed)
-            Text(T(status), style: TextStyle(color: IosColors.secondary)),
-        ],
+            if (hasText) ...[
+              const SizedBox(height: 5),
+              Text(
+                text,
+                style: TextStyle(
+                  fontSize: 15,
+                  height: 1.45,
+                  color: IosColors.label,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

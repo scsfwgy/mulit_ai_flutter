@@ -56,6 +56,20 @@ class QuickRecordingPart {
       activity!.isNotEmpty &&
       !isPureSilence &&
       !activity!.any((span) => span.kind == 'speech');
+
+  static final _nonText = RegExp(r'[^\p{L}\p{N}]', unicode: true);
+  static final _isolatedLetter = RegExp(r'^[A-Za-z]$');
+
+  String? get correctionSource {
+    final source = transcript?.trim();
+    if (source == null || source.isEmpty || isPureSilence) return null;
+    final text = source.replaceAll(_nonText, '');
+    if (text.isEmpty || (isAmbientOnly && _isolatedLetter.hasMatch(text))) {
+      return null;
+    }
+    return source;
+  }
+
   int get nonSilenceMs {
     final spans = activity;
     if (spans == null) return durationMs;

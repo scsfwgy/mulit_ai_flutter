@@ -3,9 +3,11 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:mulit_ai_flutter/api/api_client.dart';
+import 'package:mulit_ai_flutter/api/tool_call.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
 import 'package:mulit_ai_flutter/voice/voice_audio.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 
@@ -197,47 +199,105 @@ Future<void> correctQuickRecording({
   required bool Function() canceled,
   required void Function(ModelApiClient? client) clientChanged,
   required Future<void> Function(Map<int, String>) save,
+  void Function(int completed, int total)? onProgress,
 }) async {
-  final batch = <QuickRecordingPart>[];
+  final eligible = [
+    for (final part in parts)
+      if (part.correctionSource case final String source) (part, source),
+  ];
+  final pending = eligible
+      .where((entry) => entry.$1.corrected == null)
+      .toList();
+  final targets = pending.isEmpty ? eligible : pending;
+  final batch = <(QuickRecordingPart, String)>[];
+  var completed = 0;
   var length = 0;
+  onProgress?.call(completed, targets.length);
+
+  Future<String> request(String content, int maxTokens) async {
+    if (canceled()) throw ApiException(T('i18n.reply_stopped'));
+    final client = ModelApiClient(provider, apiKey);
+    clientChanged(client);
+    try {
+      final turn = await client.toolTurn(
+        model: model,
+        systemPrompt: T('i18n.quick_correction_prompt'),
+        messages: [
+          {'role': 'user', 'content': content},
+        ],
+        tools: const [],
+        allowTools: false,
+        outputTokens: maxTokens,
+      );
+      if (turn.calls.isNotEmpty) {
+        throw const ModelTurnException('invalid_response');
+      }
+      return turn.text;
+    } finally {
+      client.cancel();
+      clientChanged(null);
+    }
+  }
+
   Future<void> flush() async {
     if (batch.isEmpty || canceled()) return;
-    final input = [
-      for (final part in batch)
+    final input = jsonEncode([
+      for (final (part, source) in batch)
         {
           'id': part.index,
           'start_ms': part.offsetMs,
           'end_ms': part.endMs,
-          'text': part.transcript,
+          'text': source,
         },
-    ];
-    final response = await _requestRecordingText(
-      content: jsonEncode(input),
-      prompt: 'i18n.quick_correction_prompt',
-      maxTokens: 2800,
-      provider: provider,
-      model: model,
-      apiKey: apiKey,
-      canceled: canceled,
-      clientChanged: clientChanged,
+    ]);
+    ApiException failure(String reason) => ApiException(
+      F('i18n.quick_correction_batch_error', [
+        model,
+        formatRecordingDuration(batch.first.$1.offsetMs),
+        formatRecordingDuration(batch.last.$1.endMs),
+        reason,
+      ]),
     );
+    late Map<int, String> corrected;
+    try {
+      String response;
+      try {
+        response = await request(input, 4096);
+      } on ModelTurnException catch (error) {
+        if (error.code != 'output_limit' || canceled()) rethrow;
+        response = await request(input, 8192);
+      }
+      corrected = parseRecordingCorrections(response, [
+        for (final (part, _) in batch) part.index,
+      ]);
+    } on ModelTurnException catch (error) {
+      throw failure(
+        T(switch (error.code) {
+          'empty_response' => 'i18n.quick_correction_no_output',
+          'output_limit' => 'i18n.quick_correction_output_limit',
+          'refused' => 'i18n.quick_correction_refused',
+          'provider_interrupted' => 'i18n.the_model_reply_did',
+          _ => 'i18n.quick_correction_invalid_output',
+        }),
+      );
+    } on FormatException {
+      throw failure(T('i18n.quick_correction_invalid_output'));
+    } on ApiException catch (error) {
+      throw failure(error.message);
+    }
     if (canceled()) return;
-    await save(
-      parseRecordingCorrections(
-        response,
-        batch.map((part) => part.index).toList(),
-      ),
-    );
+    await save(corrected);
+    completed += corrected.length;
+    onProgress?.call(completed, targets.length);
     batch.clear();
     length = 0;
   }
 
-  for (final part in parts) {
-    final next = part.transcript?.runes.length ?? 0;
-    if (next == 0) continue;
+  for (final target in targets) {
+    final next = target.$2.runes.length;
     if (batch.isNotEmpty && length + next > 1300) await flush();
     if (canceled()) return;
-    batch.add(part);
+    batch.add(target);
     length += next;
   }
   await flush();

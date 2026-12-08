@@ -13,6 +13,7 @@ Map<String, dynamic> modelToolBody(
   bool allowTools = true,
 }) {
   final anthropic = protocol == ApiProtocol.anthropic;
+  final plainText = tools.isEmpty && !allowTools;
   return {
     'model': model,
     'stream': false,
@@ -22,18 +23,20 @@ Map<String, dynamic> modelToolBody(
       ...messages,
     ],
     if (anthropic) 'system': prompt,
-    if (!allowTools) 'tool_choice': anthropic ? {'type': 'none'} : 'none',
-    'tools': tools
-        .map(
-          (tool) => anthropic
-              ? {
-                  'name': tool['name'],
-                  'description': tool['description'],
-                  'input_schema': tool['parameters'],
-                }
-              : {'type': 'function', 'function': tool},
-        )
-        .toList(),
+    if (!plainText && !allowTools)
+      'tool_choice': anthropic ? {'type': 'none'} : 'none',
+    if (!plainText)
+      'tools': tools
+          .map(
+            (tool) => anthropic
+                ? {
+                    'name': tool['name'],
+                    'description': tool['description'],
+                    'input_schema': tool['parameters'],
+                  }
+                : {'type': 'function', 'function': tool},
+          )
+          .toList(),
   };
 }
 

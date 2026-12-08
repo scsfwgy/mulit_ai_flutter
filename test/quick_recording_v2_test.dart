@@ -607,6 +607,13 @@ void main() {
     expect(find.text('原始内容'), findsOneWidget);
     expect(find.text('校验内容'), findsOneWidget);
     expect(find.text('云端转写失败'), findsOneWidget);
+    final original = tester.widget<DecoratedBox>(find.byKey(
+      const ValueKey((0, RecordingTextVersion.local)),
+    ));
+    final corrected = tester.widget<DecoratedBox>(find.byKey(
+      const ValueKey((0, RecordingTextVersion.corrected)),
+    ));
+    expect(corrected.decoration, isNot(original.decoration));
     await tester.tap(find.widgetWithText(CupertinoButton, '云端转写'));
     await tester.pumpAndSettle();
     expect(find.text('云端转写失败'), findsNothing);

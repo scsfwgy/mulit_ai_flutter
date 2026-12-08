@@ -517,7 +517,7 @@ class ModelApiClient {
     return result;
   }
 
-  /// Agent rounds are complete messages so truncated arguments never execute.
+  /// Requests a complete message. Use no tools and disable tool calls for text.
   Future<ModelToolTurn> toolTurn({
     required String model,
     required String systemPrompt,
@@ -528,6 +528,7 @@ class ModelApiClient {
     bool allowTools = true,
   }) async {
     _requestedModel = model;
+    final plainText = tools.isEmpty && !allowTools;
     try {
       await _requireService(model: model);
       if (_cancelled) throw ApiException(T('i18n.reply_stopped'));
@@ -581,7 +582,8 @@ class ModelApiClient {
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final raw = rejection ?? await _readErrorBody(response);
         final error = _responseError(response.statusCode, raw);
-        if ((response.statusCode == 400 || response.statusCode == 422) &&
+        if (!plainText &&
+            (response.statusCode == 400 || response.statusCode == 422) &&
             error.kind == ApiErrorKind.other &&
             RegExp(r'(tool|function)').hasMatch(raw.toLowerCase()) &&
             RegExp(
@@ -594,7 +596,9 @@ class ModelApiClient {
           );
         }
         throw ApiException(
-          error.kind == ApiErrorKind.context || error.kind == ApiErrorKind.auth
+          plainText ||
+                  error.kind == ApiErrorKind.context ||
+                  error.kind == ApiErrorKind.auth
               ? error.message
               : F('i18n.agent_request_rejected', [response.statusCode]),
           kind: error.kind,
@@ -619,17 +623,29 @@ class ModelApiClient {
       rethrow;
     } on TimeoutException {
       throw ApiException(
-        T('i18n.agent_network_error'),
+        T(
+          plainText
+              ? 'i18n.request_timed_out_check'
+              : 'i18n.agent_network_error',
+        ),
         kind: ApiErrorKind.network,
       );
     } on SocketException {
       throw ApiException(
-        T('i18n.agent_network_error'),
+        T(
+          plainText
+              ? 'i18n.connection_interrupted_check_the_api'
+              : 'i18n.agent_network_error',
+        ),
         kind: ApiErrorKind.network,
       );
     } on HttpException {
       throw ApiException(
-        T('i18n.agent_network_error'),
+        T(
+          plainText
+              ? 'i18n.connection_interrupted_check_the_api'
+              : 'i18n.agent_network_error',
+        ),
         kind: ApiErrorKind.network,
       );
     } on FormatException {
