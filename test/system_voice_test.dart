@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/app_language.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/search/search_service.dart';
+import 'package:mulit_ai_flutter/voice/offline_model_download_banner.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
@@ -175,8 +177,8 @@ void main() {
         });
 
     expect(await SystemVoice.isQwenInstalled(), isTrue);
-    await SystemVoice.prepareQwen();
-    await SystemVoice.prepareSpeakerModels();
+    await SystemVoice.downloadOfflineModel(OfflineModelPack.qwen);
+    await SystemVoice.downloadOfflineModel(OfflineModelPack.speakers);
     expect(await SystemVoice.transcribeWithQwen(audio), '你好 Qwen');
     await expectLater(
       SystemVoice.transcribeWithQwen(audio),
@@ -199,7 +201,7 @@ void main() {
             throw PlatformException(code: code, message: 'internal');
           });
       await expectLater(
-        SystemVoice.prepareQwen(),
+        SystemVoice.downloadOfflineModel(OfflineModelPack.qwen),
         throwsA(isA<VoiceException>().having((e) => e.message, 'msg', expected)),
       );
     }
@@ -402,7 +404,7 @@ void main() {
       expect(
         formatOfflineModelProgress(
           const OfflineModelProgress(
-            pack: 'qwen',
+            pack: OfflineModelPack.qwen,
             fileIndex: 2,
             totalFiles: 6,
             bytesWritten: 1024 * 1024,
@@ -414,7 +416,7 @@ void main() {
       expect(
         formatOfflineModelProgress(
           const OfflineModelProgress(
-            pack: 'speakers',
+            pack: OfflineModelPack.speakers,
             fileIndex: 1,
             totalFiles: 2,
             bytesWritten: 100,
@@ -447,8 +449,8 @@ void main() {
       expect(statuses[OfflineModelPack.qwen]?.bytes, 1024 * 1024 * 1024);
       expect(statuses[OfflineModelPack.speakers]?.installed, isFalse);
 
-      final received = <OfflineModelProgress>[];
-      final prepareFuture = SystemVoice.prepareQwen(onProgress: received.add);
+      final prepareFuture = SystemVoice.downloadOfflineModel(OfflineModelPack.qwen);
+      expect(SystemVoice.downloadOfflineModel(OfflineModelPack.qwen), same(prepareFuture));
       await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .handlePlatformMessage(
             SystemVoice.channel.name,
@@ -464,10 +466,11 @@ void main() {
             ),
             (_) {},
           );
+      final active = SystemVoice.offlineDownloads.value[OfflineModelPack.qwen];
+      expect(active?.progress?.percent, 50);
       gate.complete();
       await prepareFuture;
-      expect(received, hasLength(1));
-      expect(received.single.percent, 50);
+      expect(SystemVoice.offlineDownloads.value, isEmpty);
 
       await SystemVoice.deleteOfflineModel(OfflineModelPack.qwen);
       expect(calls.last.method, 'deleteOfflineModel');
@@ -491,7 +494,7 @@ void main() {
             return null;
           });
       await expectLater(
-        SystemVoice.prepareQwen(),
+        SystemVoice.downloadOfflineModel(OfflineModelPack.qwen),
         throwsA(isA<VoiceDownloadCancelledException>()),
       );
       final partial = await SystemVoice.offlineModelStatuses();
@@ -501,7 +504,7 @@ void main() {
   );
 
   testWidgets(
-    'VoiceSettingsScreen manages offline models with live progress, pause/resume, partial cleanup, and deletion fallback',
+    'Offline downloads show progress and speed across routes and support pause, resume, and deletion',
     (tester) async {
       await I18n.load(AppLanguage.zh);
       var senseVoiceInstalled = true;
@@ -612,7 +615,24 @@ void main() {
       });
       addTearDown(() => messenger.setMockMethodCallHandler(dbChannel, null));
 
-      await tester.pumpWidget(const MaterialApp(home: VoiceSettingsScreen()));
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) => OfflineModelDownloadBanner(child: child!),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const VoiceSettingsScreen(),
+                  ),
+                ),
+                child: const Text('Open voice settings'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open voice settings'));
       await tester.pumpAndSettle();
 
       expect(find.text(T('i18n.qwen_local')), findsOneWidget);
@@ -621,7 +641,10 @@ void main() {
         find.text(T('i18n.offline_speech_models')),
         200,
       );
-      expect(find.text(T('i18n.offline_model_sensevoice_title')), findsOneWidget);
+      expect(
+        find.text(T('i18n.offline_model_sensevoice_title')),
+        findsOneWidget,
+      );
       expect(find.text(T('i18n.offline_model_qwen_title')), findsOneWidget);
       expect(find.text(T('i18n.offline_model_speakers_title')), findsOneWidget);
       expect(
@@ -647,40 +670,65 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .handlePlatformMessage(
+      Future<void> reportSpeakerProgress(int written, int received) =>
+          messenger.handlePlatformMessage(
             SystemVoice.channel.name,
             SystemVoice.channel.codec.encodeMethodCall(
-              const MethodCall('offlineModelProgress', {
+              MethodCall('offlineModelProgress', {
                 'pack': 'speakers',
                 'fileIndex': 2,
                 'totalFiles': 2,
-                'bytesWritten': 10 * 1024 * 1024,
+                'bytesWritten': written * 1024 * 1024,
                 'bytesExpected': 20 * 1024 * 1024,
+                'packBytesWritten': written * 1024 * 1024,
+                'packBytesExpected': 40 * 1024 * 1024,
+                'receivedBytes': received * 1024 * 1024,
                 'verifying': false,
               }),
             ),
             (_) {},
           );
-      await tester.pump();
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      await reportSpeakerProgress(8, 0);
+      await reportSpeakerProgress(10, 2);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+      expect(find.text('25% · 2.0 MB/秒'), findsOneWidget);
       expect(find.textContaining('50%'), findsOneWidget);
+      expect(find.textContaining('2.0 MB/秒 · 正在下载'), findsOneWidget);
+
+      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.pumpAndSettle();
+      expect(find.byType(VoiceSettingsScreen), findsNothing);
+      expect(find.text('Open voice settings'), findsOneWidget);
+      await reportSpeakerProgress(12, 2);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('30% · 2.0 MB/秒'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('30% · 0 KB/秒'), findsOneWidget);
+      await tester.tap(find.text('Open voice settings'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text(T('i18n.offline_model_speakers_title')),
+        120,
+      );
+      expect(find.textContaining('60%'), findsOneWidget);
 
       // Tap while downloading to pause and keep partial cache on disk.
       await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
       await tester.pumpAndSettle();
       expect(
-        calls.where((c) => c.method == 'cancelOfflineModelDownload').single.arguments,
+        calls
+            .where((c) => c.method == 'cancelOfflineModelDownload')
+            .single
+            .arguments,
         {'pack': 'speakers'},
       );
       expect(
         find.text(F('i18n.offline_model_partial_size', ['10.0 MB'])),
         findsOneWidget,
       );
-      expect(
-        find.text(T('i18n.offline_model_download_failed')),
-        findsNothing,
-      );
+      expect(find.text(T('i18n.offline_model_download_failed')), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
 
       // Resume from partial cache without re-confirming first-time prompt.
       await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
@@ -703,10 +751,7 @@ void main() {
 
       await tester.tap(find.text(T('i18n.offline_model_qwen_title')));
       await tester.pumpAndSettle();
-      expect(
-        find.text(T('i18n.offline_model_delete_title')),
-        findsOneWidget,
-      );
+      expect(find.text(T('i18n.offline_model_delete_title')), findsOneWidget);
       await tester.tap(find.text(T('i18n.delete')));
       await tester.pumpAndSettle();
 

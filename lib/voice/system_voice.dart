@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
@@ -9,6 +12,12 @@ enum OfflineModelPack {
 
   const OfflineModelPack(this.id);
   final String id;
+
+  String get label => T(switch (this) {
+    senseVoice => 'i18n.offline_model_pack_sensevoice',
+    qwen => 'i18n.offline_model_pack_qwen',
+    speakers => 'i18n.offline_model_pack_speakers',
+  });
 }
 
 class VoiceDownloadCancelledException extends VoiceException {
@@ -34,17 +43,26 @@ class OfflineModelProgress {
     required this.totalFiles,
     required this.bytesWritten,
     required this.bytesExpected,
+    this.packBytesWritten = 0,
+    this.packBytesExpected = 0,
+    this.receivedBytes = 0,
     this.verifying = false,
   });
 
-  final String pack;
+  final OfflineModelPack pack;
   final int fileIndex;
   final int totalFiles;
   final int bytesWritten;
   final int bytesExpected;
+  final int packBytesWritten;
+  final int packBytesExpected;
+  final int receivedBytes;
   final bool verifying;
 
   double? get fraction {
+    if (packBytesExpected > 0) {
+      return (packBytesWritten / packBytesExpected).clamp(0.0, 1.0);
+    }
     if (verifying || totalFiles <= 0) return null;
     final fileFraction = bytesExpected > 0
         ? (bytesWritten / bytesExpected).clamp(0.0, 1.0)
@@ -60,12 +78,14 @@ class OfflineModelProgress {
 
   static OfflineModelProgress? fromMap(Object? value) {
     if (value is! Map) return null;
-    final pack = value['pack'];
+    final pack = OfflineModelPack.values
+        .where((pack) => pack.id == value['pack'])
+        .firstOrNull;
     final fileIndex = value['fileIndex'];
     final totalFiles = value['totalFiles'];
     final bytesWritten = value['bytesWritten'];
     final bytesExpected = value['bytesExpected'];
-    if (pack is! String ||
+    if (pack == null ||
         fileIndex is! int ||
         totalFiles is! int ||
         bytesWritten is! int ||
@@ -78,10 +98,27 @@ class OfflineModelProgress {
       totalFiles: totalFiles,
       bytesWritten: bytesWritten,
       bytesExpected: bytesExpected,
+      packBytesWritten: switch (value['packBytesWritten']) {
+        final int bytes => bytes,
+        _ => 0,
+      },
+      packBytesExpected: switch (value['packBytesExpected']) {
+        final int bytes => bytes,
+        _ => 0,
+      },
+      receivedBytes: switch (value['receivedBytes']) {
+        final int bytes => bytes,
+        _ => 0,
+      },
       verifying: value['verifying'] == true,
     );
   }
 }
+
+typedef OfflineModelDownload = ({
+  OfflineModelProgress? progress,
+  int? bytesPerSecond,
+});
 
 String formatOfflineModelBytes(int bytes) {
   final value = bytes < 0 ? 0 : bytes;
@@ -95,12 +132,16 @@ String formatOfflineModelBytes(int bytes) {
   return '${(value / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
 
-String formatOfflineModelProgress(OfflineModelProgress progress) {
-  final name = T(switch (progress.pack) {
-    'sensevoice' => 'i18n.offline_model_pack_sensevoice',
-    'qwen' => 'i18n.offline_model_pack_qwen',
-    _ => 'i18n.offline_model_pack_speakers',
-  });
+String formatOfflineModelSpeed(int bytesPerSecond) => F(
+  'i18n.offline_model_download_speed',
+  [formatOfflineModelBytes(bytesPerSecond)],
+);
+
+String formatOfflineModelProgress(
+  OfflineModelProgress progress, {
+  int? bytesPerSecond,
+}) {
+  final name = progress.pack.label;
   if (progress.verifying) {
     return F('i18n.offline_model_verifying', [
       name,
@@ -109,22 +150,24 @@ String formatOfflineModelProgress(OfflineModelProgress progress) {
     ]);
   }
   final percent = progress.percent;
-  if (percent != null) {
-    return F('i18n.offline_model_downloading_known', [
-      name,
-      progress.fileIndex,
-      progress.totalFiles,
-      formatOfflineModelBytes(progress.bytesWritten),
-      formatOfflineModelBytes(progress.bytesExpected),
-      percent,
-    ]);
-  }
-  return F('i18n.offline_model_downloading_unknown', [
-    name,
-    progress.fileIndex,
-    progress.totalFiles,
-    formatOfflineModelBytes(progress.bytesWritten),
-  ]);
+  final status = percent != null
+      ? F('i18n.offline_model_downloading_known', [
+          name,
+          progress.fileIndex,
+          progress.totalFiles,
+          formatOfflineModelBytes(progress.bytesWritten),
+          formatOfflineModelBytes(progress.bytesExpected),
+          percent,
+        ])
+      : F('i18n.offline_model_downloading_unknown', [
+          name,
+          progress.fileIndex,
+          progress.totalFiles,
+          formatOfflineModelBytes(progress.bytesWritten),
+        ]);
+  return bytesPerSecond == null
+      ? status
+      : '${formatOfflineModelSpeed(bytesPerSecond)} · $status';
 }
 
 class SystemSpeechVoice {
@@ -192,42 +235,72 @@ class SystemVoice {
         await _call<String>('transcribeWithSenseVoice', {'audio': pcm16}) ?? '',
       );
 
-  static final _progressListeners =
-      <String, Set<void Function(OfflineModelProgress progress)>>{};
+  static final _offlineDownloads =
+      ValueNotifier<Map<OfflineModelPack, OfflineModelDownload>>(const {});
+  static ValueListenable<Map<OfflineModelPack, OfflineModelDownload>>
+  get offlineDownloads => _offlineDownloads;
+  static final _downloadTasks = <OfflineModelPack, Future<void>>{};
+  static final _receivedBytes = <OfflineModelPack, int>{};
 
   static Future<Object?> _handleNativeCall(MethodCall call) async {
     if (call.method != 'offlineModelProgress') return null;
     final progress = OfflineModelProgress.fromMap(call.arguments);
     if (progress == null) return null;
-    final listeners = _progressListeners[progress.pack]?.toList();
-    if (listeners == null) return null;
-    for (final listener in listeners) {
-      listener(progress);
+    final pack = progress.pack;
+    final current = _offlineDownloads.value[pack];
+    if (current == null) return null;
+    if (progress.receivedBytes > 0) {
+      _receivedBytes.update(
+        pack,
+        (bytes) => bytes + progress.receivedBytes,
+        ifAbsent: () => progress.receivedBytes,
+      );
     }
+    _updateDownload(pack, (
+      progress: progress,
+      bytesPerSecond: current.bytesPerSecond,
+    ));
     return null;
   }
 
-  static Future<void> _preparePack(
-    String method,
-    OfflineModelPack pack, {
-    void Function(OfflineModelProgress progress)? onProgress,
-  }) async {
-    if (onProgress != null) {
-      if (_progressListeners.values.every((items) => items.isEmpty)) {
-        channel.setMethodCallHandler(_handleNativeCall);
+  static void _updateDownload(
+    OfflineModelPack pack,
+    OfflineModelDownload download,
+  ) => _offlineDownloads.value = {..._offlineDownloads.value, pack: download};
+
+  static Future<void> downloadOfflineModel(OfflineModelPack pack) =>
+      _downloadTasks.putIfAbsent(pack, () => _downloadPack(pack));
+
+  static Future<void> _downloadPack(OfflineModelPack pack) async {
+    channel.setMethodCallHandler(_handleNativeCall);
+    _updateDownload(pack, (progress: null, bytesPerSecond: null));
+    var lastTick = 0;
+    final sample = Timer.periodic(const Duration(seconds: 1), (timer) {
+      final received = _receivedBytes.remove(pack) ?? 0;
+      final rate = (received / (timer.tick - lastTick)).round();
+      lastTick = timer.tick;
+      final download = _offlineDownloads.value[pack];
+      if (download == null ||
+          download.progress == null ||
+          download.bytesPerSecond == rate) {
+        return;
       }
-      _progressListeners.putIfAbsent(pack.id, () => {}).add(onProgress);
-    }
+      _updateDownload(pack, (
+        progress: download.progress,
+        bytesPerSecond: rate,
+      ));
+    });
     try {
-      await _call<void>(method);
+      await _call<void>(switch (pack) {
+        OfflineModelPack.senseVoice => 'prepareSenseVoice',
+        OfflineModelPack.qwen => 'prepareQwen',
+        OfflineModelPack.speakers => 'prepareSpeakerModels',
+      });
     } finally {
-      if (onProgress != null) {
-        final listeners = _progressListeners[pack.id];
-        listeners?.remove(onProgress);
-        if (listeners?.isEmpty == true) {
-          _progressListeners.remove(pack.id);
-        }
-      }
+      sample.cancel();
+      _receivedBytes.remove(pack);
+      _downloadTasks.remove(pack);
+      _offlineDownloads.value = {..._offlineDownloads.value}..remove(pack);
     }
   }
 
@@ -274,26 +347,6 @@ class SystemVoice {
       });
     } catch (_) {}
   }
-
-  static Future<void> prepareSenseVoice({
-    void Function(OfflineModelProgress progress)? onProgress,
-  }) => _preparePack(
-    'prepareSenseVoice',
-    OfflineModelPack.senseVoice,
-    onProgress: onProgress,
-  );
-
-  static Future<void> prepareQwen({
-    void Function(OfflineModelProgress progress)? onProgress,
-  }) => _preparePack('prepareQwen', OfflineModelPack.qwen, onProgress: onProgress);
-
-  static Future<void> prepareSpeakerModels({
-    void Function(OfflineModelProgress progress)? onProgress,
-  }) => _preparePack(
-    'prepareSpeakerModels',
-    OfflineModelPack.speakers,
-    onProgress: onProgress,
-  );
 
   static Future<String> transcribeWithQwen(Uint8List pcm16) async =>
       validateTranscript(

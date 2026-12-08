@@ -17,8 +17,8 @@ actor OfflineSpeechModels {
           "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/",
         ]
         return [
-          Asset("model.int8.onnx", bases: bases, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51", parallelBytes: 239_233_841),
-          Asset("tokens.txt", bases: bases, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+          Asset("model.int8.onnx", bases: bases, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51", bytes: 239_233_841, parallel: true),
+          Asset("tokens.txt", bases: bases, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc", bytes: 315_894),
         ]
       case .qwen:
         let bases = [
@@ -26,12 +26,12 @@ actor OfflineSpeechModels {
           "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/",
         ]
         return [
-          Asset("conv_frontend.onnx", bases: bases, "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e"),
-          Asset("encoder.int8.onnx", bases: bases, "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9", parallelBytes: 182_491_662),
-          Asset("decoder.int8.onnx", bases: bases, "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771", parallelBytes: 755_914_231),
-          Asset("tokenizer/merges.txt", bases: bases, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
-          Asset("tokenizer/tokenizer_config.json", bases: bases, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
-          Asset("tokenizer/vocab.json", bases: bases, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910")
+          Asset("conv_frontend.onnx", bases: bases, "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e", bytes: 44_148_281),
+          Asset("encoder.int8.onnx", bases: bases, "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9", bytes: 182_491_662, parallel: true),
+          Asset("decoder.int8.onnx", bases: bases, "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771", bytes: 755_914_231, parallel: true),
+          Asset("tokenizer/merges.txt", bases: bases, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5", bytes: 1_671_853),
+          Asset("tokenizer/tokenizer_config.json", bases: bases, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c", bytes: 12_487),
+          Asset("tokenizer/vocab.json", bases: bases, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910", bytes: 2_776_833)
         ]
       case .speakers:
         let cdn = "https://oss.tools24.uk/ai-link/models/speakers-v1/"
@@ -41,13 +41,13 @@ actor OfflineSpeechModels {
                   cdn,
                   "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/",
                 ],
-                "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079"),
+                "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079", bytes: 5_992_913),
           Asset("3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
                 bases: [
                   cdn,
                   "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/",
                 ],
-                "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25")
+                "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25", bytes: 28_281_139)
         ]
       }
     }
@@ -57,13 +57,15 @@ actor OfflineSpeechModels {
     let name: String
     let sources: [String]
     let sha256: String
+    let bytes: Int64
     let parallelBytes: Int64?
 
-    init(_ name: String, bases: [String], _ sha256: String, parallelBytes: Int64? = nil) {
+    init(_ name: String, bases: [String], _ sha256: String, bytes: Int64, parallel: Bool = false) {
       self.name = name
       sources = bases.map { $0 + name }
       self.sha256 = sha256
-      self.parallelBytes = parallelBytes
+      self.bytes = bytes
+      parallelBytes = parallel ? bytes : nil
     }
   }
 
@@ -73,6 +75,9 @@ actor OfflineSpeechModels {
     let totalFiles: Int
     let bytesWritten: Int64
     let bytesExpected: Int64
+    let packBytesWritten: Int64
+    let packBytesExpected: Int64
+    let receivedBytes: Int64
     let verifying: Bool
   }
 
@@ -198,10 +203,23 @@ actor OfflineSpeechModels {
     // Retain completed and verified files so retries can resume at the next file.
     let staging = root.appendingPathComponent(pack.rawValue + ".partial", isDirectory: true)
     try files.createDirectory(at: staging, withIntermediateDirectories: true)
-    let totalFiles = pack.assets.count
-    for (offset, asset) in pack.assets.enumerated() {
+    let assets = pack.assets
+    let totalFiles = assets.count
+    let packBytesExpected = assets.reduce(0) { $0 + $1.bytes }
+    var completedBytes: Int64 = 0
+    for (offset, asset) in assets.enumerated() {
       try Task.checkCancellation()
       let fileIndex = offset + 1
+      let bytesBeforeFile = completedBytes
+      defer { completedBytes += asset.bytes }
+      let report: @Sendable (Int64, Int64, Int64, Bool) -> Void = { written, expected, received, verifying in
+        onProgress(DownloadProgress(
+          pack: pack, fileIndex: fileIndex, totalFiles: totalFiles,
+          bytesWritten: written, bytesExpected: expected,
+          packBytesWritten: bytesBeforeFile + min(written, asset.bytes),
+          packBytesExpected: packBytesExpected, receivedBytes: received, verifying: verifying
+        ))
+      }
       let target = staging.appendingPathComponent(asset.name)
       if files.fileExists(atPath: target.path) { continue }
       let partFile = staging.appendingPathComponent(asset.name + ".part")
@@ -216,18 +234,12 @@ actor OfflineSpeechModels {
           attempt += 1
           try Task.checkCancellation()
           let existing = (try? files.attributesOfItem(atPath: partFile.path)[.size] as? NSNumber)?.int64Value ?? 0
-          onProgress(DownloadProgress(
-            pack: pack, fileIndex: fileIndex, totalFiles: totalFiles,
-            bytesWritten: existing, bytesExpected: -1, verifying: false
-          ))
+          report(existing, -1, 0, false)
           do {
             let outcome = try await ResumableAssetDownloader.download(
               from: candidate, partFile: partFile, parallelBytes: asset.parallelBytes
-            ) { written, expected in
-              onProgress(DownloadProgress(
-                pack: pack, fileIndex: fileIndex, totalFiles: totalFiles,
-                bytesWritten: written, bytesExpected: expected, verifying: false
-              ))
+            ) { written, expected, received in
+              report(written, expected, received, false)
             }
             let written: Int64
             let expected: Int64
@@ -242,10 +254,7 @@ actor OfflineSpeechModels {
               expected = written
               retryAfterReset = true
             }
-            onProgress(DownloadProgress(
-              pack: pack, fileIndex: fileIndex, totalFiles: totalFiles,
-              bytesWritten: written, bytesExpected: expected, verifying: true
-            ))
+            report(written, expected, 0, true)
             if try sha256(partFile) == asset.sha256 {
               try Task.checkCancellation()
               if files.fileExists(atPath: target.path) { try? files.removeItem(at: target) }
@@ -318,22 +327,22 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     private var written: [Int64]
     private let prefix: Int64
     private let total: Int64
-    private let report: @Sendable (Int64, Int64) -> Void
+    private let report: @Sendable (Int64, Int64, Int64) -> Void
 
     init(written: [Int64], prefix: Int64, total: Int64,
-         report: @escaping @Sendable (Int64, Int64) -> Void) {
+         report: @escaping @Sendable (Int64, Int64, Int64) -> Void) {
       self.written = written
       self.prefix = prefix
       self.total = total
       self.report = report
-      report(prefix + written.reduce(0, +), total)
+      report(prefix + written.reduce(0, +), total, 0)
     }
 
-    func update(_ index: Int, _ bytes: Int64) {
+    func update(_ index: Int, _ bytes: Int64, received: Int64) {
       lock.lock()
       defer { lock.unlock() }
       written[index] = bytes
-      report(prefix + written.reduce(0, +), total)
+      report(prefix + written.reduce(0, +), total, received)
     }
   }
 
@@ -343,7 +352,7 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     from url: URL,
     partFile: URL,
     parallelBytes: Int64?,
-    onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    onProgress: @escaping @Sendable (Int64, Int64, Int64) -> Void
   ) async throws -> ResumableOutcome {
     if let total = parallelBytes {
       let folder = partFile.appendingPathExtension("ranges")
@@ -379,7 +388,7 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
 
   private static func downloadSlices(
     from url: URL, to partFile: URL, folder: URL, prefix: Int64, total: Int64,
-    onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    onProgress: @escaping @Sendable (Int64, Int64, Int64) -> Void
   ) async throws {
     guard prefix < total else { throw RangeFailure.unsupported }
     let files = FileManager.default
@@ -415,8 +424,8 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
           let saved = fileSize(part.url)
           if saved == length { return }
           if saved > length { try files.removeItem(at: part.url) }
-          let result = try await download(from: url, partFile: part.url, slice: part.slice) { written, _ in
-            progress.update(index, max(0, written - part.alreadyAssembled(prefix)))
+          let result = try await download(from: url, partFile: part.url, slice: part.slice) { written, _, received in
+            progress.update(index, max(0, written - part.alreadyAssembled(prefix)), received: received)
           }
           guard case .downloaded(let written, _) = result, written == length else {
             throw URLError(.cannotDecodeContentData)
@@ -453,7 +462,7 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
 
   private let partFile: URL
   private let slice: Slice?
-  private let onProgress: @Sendable (Int64, Int64) -> Void
+  private let onProgress: @Sendable (Int64, Int64, Int64) -> Void
   private let lock = NSLock()
   private var continuation: CheckedContinuation<ResumableOutcome, Error>?
   private var session: URLSession?
@@ -467,8 +476,9 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
   private var bytesWritten: Int64 = 0
   private var bytesExpected: Int64 = -1
   private var lastReport = Date.distantPast
+  private var lastReportedBytes: Int64 = 0
 
-  private init(partFile: URL, slice: Slice?, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+  private init(partFile: URL, slice: Slice?, onProgress: @escaping @Sendable (Int64, Int64, Int64) -> Void) {
     self.partFile = partFile
     self.slice = slice
     self.onProgress = onProgress
@@ -478,7 +488,7 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     from url: URL,
     partFile: URL,
     slice: Slice?,
-    onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    onProgress: @escaping @Sendable (Int64, Int64, Int64) -> Void
   ) async throws -> ResumableOutcome {
     let downloader = ResumableAssetDownloader(partFile: partFile, slice: slice, onProgress: onProgress)
     return try await withTaskCancellationHandler {
@@ -624,8 +634,9 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
       bytesWritten = offset
       bytesExpected = expected
       lastReport = Date()
+      lastReportedBytes = offset
       lock.unlock()
-      onProgress(offset, expected)
+      onProgress(offset, expected, 0)
       completionHandler(.allow)
     } catch {
       lock.lock()
@@ -653,10 +664,14 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
       let expected = bytesExpected
       let finished = expected > 0 && written >= expected
       let shouldReport = lastReport == .distantPast || finished || now.timeIntervalSince(lastReport) >= 0.15
-      if shouldReport { lastReport = now }
+      let received = written - lastReportedBytes
+      if shouldReport {
+        lastReport = now
+        lastReportedBytes = written
+      }
       lock.unlock()
       if shouldReport {
-        onProgress(written, expected)
+        onProgress(written, expected, received)
       }
     } catch {
       lock.lock()
@@ -677,6 +692,7 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     fileHandle = nil
     let written = bytesWritten
     let expected = bytesExpected
+    let received = written - lastReportedBytes
     let wasCancelled = cancelled
     let isRangeDone = rangeNotSatisfiable
     let respErr = responseError
@@ -698,6 +714,7 @@ private final class ResumableAssetDownloader: NSObject, URLSessionDataDelegate, 
     } else if let error {
       pending.resume(throwing: error)
     } else {
+      if received > 0 { onProgress(written, expected, received) }
       pending.resume(returning: .downloaded(bytesWritten: written, bytesExpected: expected))
     }
   }

@@ -46,6 +46,9 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
             "totalFiles": progress.totalFiles,
             "bytesWritten": progress.bytesWritten,
             "bytesExpected": progress.bytesExpected,
+            "packBytesWritten": progress.packBytesWritten,
+            "packBytesExpected": progress.packBytesExpected,
+            "receivedBytes": progress.receivedBytes,
             "verifying": progress.verifying,
           ])
         }

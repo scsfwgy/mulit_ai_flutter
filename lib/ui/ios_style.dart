@@ -366,6 +366,7 @@ class IosRow extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.subtitleMaxLines = 1,
     this.leading,
     this.trailing,
     this.onTap,
@@ -374,6 +375,7 @@ class IosRow extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+  final int subtitleMaxLines;
   final Widget? leading;
   final Widget? trailing;
   final VoidCallback? onTap;
@@ -408,7 +410,7 @@ class IosRow extends StatelessWidget {
                     const SizedBox(height: 3),
                     Text(
                       T(subtitle!),
-                      maxLines: 1,
+                      maxLines: subtitleMaxLines,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: IosColors.secondary,

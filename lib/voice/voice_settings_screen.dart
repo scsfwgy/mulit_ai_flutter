@@ -58,9 +58,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     with StorefrontAware {
   List<VoiceProviderConfig> _services = [];
   String? _asrId;
-  bool _preparingAsr = false;
   OfflineModelPack? _preparingAsrPack;
-  String? _preparingAsrProgress;
   String? _ttsId;
   String _systemVoiceIdentifier = '';
   List<SystemSpeechVoice> _systemVoices = [];
@@ -69,12 +67,34 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     OfflineModelPack.qwen: OfflineModelStatus(installed: false, bytes: 0),
     OfflineModelPack.speakers: OfflineModelStatus(installed: false, bytes: 0),
   };
-  final _downloadingModels = <OfflineModelPack, OfflineModelProgress?>{};
+  Map<OfflineModelPack, OfflineModelDownload> _downloadingModels = const {};
 
   @override
   void initState() {
     super.initState();
+    _downloadingModels = SystemVoice.offlineDownloads.value;
+    SystemVoice.offlineDownloads.addListener(_updateDownloads);
     _load();
+  }
+
+  @override
+  void dispose() {
+    SystemVoice.offlineDownloads.removeListener(_updateDownloads);
+    super.dispose();
+  }
+
+  void _updateDownloads() {
+    final downloads = SystemVoice.offlineDownloads.value;
+    final finished = _downloadingModels.keys.any(
+      (pack) => !downloads.containsKey(pack),
+    );
+    setState(() => _downloadingModels = downloads);
+    if (finished) _refreshModelStatuses();
+  }
+
+  Future<void> _refreshModelStatuses() async {
+    final statuses = await SystemVoice.offlineModelStatuses();
+    if (mounted) setState(() => _modelStatuses = statuses);
   }
 
   Future<void> _load() async {
@@ -184,7 +204,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
         final installed = status?.installed == true;
         if (!installed) {
           final hasPartial = (status?.partialBytes ?? 0) > 0;
-          if (!hasPartial) {
+          if (!hasPartial && !_downloadingModels.containsKey(pack)) {
             final (titleKey, bodyKey) = _confirmKeys(pack);
             final confirmed = await showCupertinoDialog<bool>(
               context: context,
@@ -206,42 +226,16 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
             );
             if (confirmed != true || !mounted) return;
           }
-          setState(() {
-            _preparingAsr = true;
-            _preparingAsrPack = pack;
-            _preparingAsrProgress = null;
-            _downloadingModels[pack] = null;
-          });
+          setState(() => _preparingAsrPack = pack);
           try {
-            void onProgress(OfflineModelProgress progress) {
-              if (!mounted) return;
-              setState(() {
-                _preparingAsrProgress = formatOfflineModelProgress(progress);
-                _downloadingModels[pack] = progress;
-              });
-            }
-
-            if (pack == OfflineModelPack.senseVoice) {
-              await SystemVoice.prepareSenseVoice(onProgress: onProgress);
-            } else {
-              await SystemVoice.prepareQwen(onProgress: onProgress);
-            }
+            await SystemVoice.downloadOfflineModel(pack);
           } on VoiceDownloadCancelledException {
-            await _load();
             return;
           } on VoiceException catch (error) {
             if (mounted) showIosNotice(context, error.message);
-            await _load();
             return;
           } finally {
-            if (mounted) {
-              setState(() {
-                _preparingAsr = false;
-                _preparingAsrPack = null;
-                _preparingAsrProgress = null;
-                _downloadingModels.remove(pack);
-              });
-            }
+            if (mounted) setState(() => _preparingAsrPack = null);
           }
         }
       }
@@ -334,43 +328,19 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     ),
   };
 
-  Future<void> _pauseOfflineModelDownload(OfflineModelPack pack) async {
-    await SystemVoice.cancelOfflineModelDownload(pack);
-    await _load();
-  }
-
   Future<void> _downloadOfflineModel(OfflineModelPack pack) async {
-    setState(() => _downloadingModels[pack] = null);
     try {
-      void onProgress(OfflineModelProgress progress) {
-        if (!mounted) return;
-        setState(() => _downloadingModels[pack] = progress);
-      }
-
-      switch (pack) {
-        case OfflineModelPack.senseVoice:
-          await SystemVoice.prepareSenseVoice(onProgress: onProgress);
-        case OfflineModelPack.qwen:
-          await SystemVoice.prepareQwen(onProgress: onProgress);
-        case OfflineModelPack.speakers:
-          await SystemVoice.prepareSpeakerModels(onProgress: onProgress);
-      }
+      await SystemVoice.downloadOfflineModel(pack);
     } on VoiceDownloadCancelledException {
       // Partial bytes are preserved on disk for resuming later.
     } on VoiceException catch (error) {
       if (mounted) showIosNotice(context, error.message);
-    } finally {
-      if (mounted) {
-        setState(() => _downloadingModels.remove(pack));
-      }
     }
-    await _load();
   }
 
   Future<void> _handleOfflineModelTap(OfflineModelPack pack) async {
-    if (_downloadingModels.containsKey(pack) ||
-        (_preparingAsr && _preparingAsrPack == pack)) {
-      await _pauseOfflineModelDownload(pack);
+    if (_downloadingModels.containsKey(pack)) {
+      await SystemVoice.cancelOfflineModelDownload(pack);
       return;
     }
     final status =
@@ -501,21 +471,14 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     required String approxSize,
     required IconData icon,
   }) {
-    final downloading = _downloadingModels.containsKey(pack);
-    final progress = _downloadingModels[pack];
+    final download = _downloadingModels[pack];
+    final downloading = download != null;
+    final progress = download?.progress;
     final status =
         _modelStatuses[pack] ??
         const OfflineModelStatus(installed: false, bytes: 0);
-    final subtitle = downloading
-        ? (progress != null
-              ? formatOfflineModelProgress(progress)
-              : T(switch (pack) {
-                  OfflineModelPack.senseVoice =>
-                    'i18n.sensevoice_local_preparing',
-                  OfflineModelPack.qwen => 'i18n.qwen_local_preparing',
-                  OfflineModelPack.speakers =>
-                    'i18n.quick_speaker_transcript_running',
-                }))
+    final subtitle = download != null
+        ? _downloadSubtitle(download)
         : status.installed
         ? F('i18n.offline_model_installed_size', [
             formatOfflineModelBytes(status.bytes),
@@ -530,14 +493,11 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
       IosRow(
         title: T(titleKey),
         subtitle: subtitle,
+        subtitleMaxLines: downloading ? 2 : 1,
         leading: Icon(icon, color: IosColors.blue),
         chevron: false,
         trailing: downloading
-            ? Icon(
-                CupertinoIcons.pause_circle,
-                color: IosColors.blue,
-                size: 22,
-              )
+            ? Icon(CupertinoIcons.pause_circle, color: IosColors.blue, size: 22)
             : Icon(
                 status.installed
                     ? CupertinoIcons.checkmark_circle_fill
@@ -555,6 +515,16 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
           child: LinearProgressIndicator(value: fraction, minHeight: 3),
         ),
     ];
+  }
+
+  String _downloadSubtitle(OfflineModelDownload? download) {
+    final progress = download?.progress;
+    return progress == null
+        ? T('i18n.offline_model_download_preparing')
+        : formatOfflineModelProgress(
+            progress,
+            bytesPerSecond: download?.bytesPerSecond,
+          );
   }
 
   @override
@@ -585,19 +555,15 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
             children: [
               IosRow(
                 title: T('i18n.transcription_service'),
-                subtitle: _preparingAsr
-                    ? (_preparingAsrProgress ??
-                          T(
-                            _preparingAsrPack == OfflineModelPack.senseVoice
-                                ? 'i18n.sensevoice_local_preparing'
-                                : 'i18n.qwen_local_preparing',
-                          ))
+                subtitle: _preparingAsrPack != null
+                    ? _downloadSubtitle(_downloadingModels[_preparingAsrPack])
                     : _name(_asrId),
+                subtitleMaxLines: _preparingAsrPack != null ? 2 : 1,
                 leading: Icon(CupertinoIcons.mic, color: IosColors.blue),
-                trailing: _preparingAsr
+                trailing: _preparingAsrPack != null
                     ? const CupertinoActivityIndicator()
                     : null,
-                onTap: _preparingAsr ? null : () => _choose(true),
+                onTap: _preparingAsrPack != null ? null : () => _choose(true),
               ),
               IosRow(
                 title: T('i18n.speech_service'),
