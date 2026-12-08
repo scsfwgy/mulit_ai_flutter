@@ -29,6 +29,14 @@ String _status(QuickRecording recording) => T(switch (recording.phase) {
   QuickRecordingPhase.finished => 'i18n.quick_recording_finished',
 });
 
+String _clipTime(int milliseconds) {
+  final seconds = formatRecordingDuration(milliseconds);
+  final fraction = milliseconds % 1000;
+  return fraction == 0
+      ? seconds
+      : '$seconds.${fraction.toString().padLeft(3, '0')}';
+}
+
 enum _ActiveRecordingJob { summary, correction, cloud }
 
 class QuickRecordingsScreen extends StatefulWidget {
@@ -188,6 +196,7 @@ class _QuickRecordingDetailScreenState
   int _playheadMs = 0;
   int _playGeneration = 0;
   bool _isPlaying = false;
+  bool _isPreparingPlayback = false;
   bool _isSeekingSlider = false;
   bool _skipSilence = true;
   DateTime _lastAutoSkip = DateTime.fromMillisecondsSinceEpoch(0);
@@ -248,7 +257,7 @@ class _QuickRecordingDetailScreenState
   }
 
   void _handlePositionChanged(Duration position) {
-    if (!mounted || _isSeekingSlider) return;
+    if (!mounted || _isSeekingSlider || _isPreparingPlayback) return;
     final recording = widget.library.byId(widget.id);
     final partIndex = _playingPartIndex;
     if (recording == null || partIndex == null) return;
@@ -313,11 +322,12 @@ class _QuickRecordingDetailScreenState
 
   Future<void> _stopPlayback({bool resetPosition = false}) async {
     _playGeneration++;
+    _playingPartIndex = null;
+    _isPreparingPlayback = false;
     await _player?.stop();
     if (!mounted) return;
     setState(() {
       _isPlaying = false;
-      _playingPartIndex = null;
       if (resetPosition) _playheadMs = 0;
     });
   }
@@ -385,10 +395,7 @@ class _QuickRecordingDetailScreenState
     if (_isPlaying) {
       await _seekAndPlay(recording, target);
     } else {
-      setState(() {
-        _playingPartIndex = target.part.index;
-        _playheadMs = target.globalMs;
-      });
+      setState(() => _playheadMs = target.globalMs);
     }
   }
 
@@ -398,7 +405,13 @@ class _QuickRecordingDetailScreenState
   ) async {
     final generation = ++_playGeneration;
     final player = _ensurePlayer();
-    final samePart = _playingPartIndex == target.part.index;
+    final source = player.source;
+    final canSeekLoadedPart =
+        source is DeviceFileSource &&
+        source.path == target.part.path &&
+        (player.state == PlayerState.playing ||
+            player.state == PlayerState.paused);
+    _isPreparingPlayback = true;
     setState(() {
       _error = null;
       _showSettingsShortcut = false;
@@ -406,7 +419,7 @@ class _QuickRecordingDetailScreenState
       _playheadMs = target.globalMs;
     });
     try {
-      if (samePart && player.source != null) {
+      if (canSeekLoadedPart) {
         await player.seek(Duration(milliseconds: target.localMs));
         if (!mounted || generation != _playGeneration) return;
         await player.resume();
@@ -431,6 +444,8 @@ class _QuickRecordingDetailScreenState
           _error = T('i18n.quick_recording_play_failed');
         });
       }
+    } finally {
+      if (generation == _playGeneration) _isPreparingPlayback = false;
     }
   }
 
@@ -438,13 +453,29 @@ class _QuickRecordingDetailScreenState
     QuickRecording recording,
     String title,
     String description,
-    String actionLabel,
-  ) {
-    final maxMs = recording.timelineMs > 0
-        ? recording.timelineMs
-        : recording.durationMs;
-    final maxValue = maxMs <= 0 ? 1.0 : maxMs.toDouble();
+    String actionLabel, {
+    List<QuickRecordingPart>? wholeClips,
+  }) {
+    final maxValue =
+        wholeClips?.length.toDouble() ??
+        (recording.timelineMs > 0 ? recording.timelineMs.toDouble() : 1.0);
     var selection = RangeValues(0, maxValue);
+    RangeValues selectedTimes() {
+      if (wholeClips == null) return selection;
+      final start = selection.start.round();
+      final end = selection.end.round();
+      if (start == end) {
+        final boundary = start == wholeClips.length
+            ? wholeClips.last.endMs.toDouble()
+            : wholeClips[start].offsetMs.toDouble();
+        return RangeValues(boundary, boundary);
+      }
+      return RangeValues(
+        wholeClips[start].offsetMs.toDouble(),
+        wholeClips[end - 1].endMs.toDouble(),
+      );
+    }
+
     return showCupertinoDialog<RangeValues>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -456,20 +487,31 @@ class _QuickRecordingDetailScreenState
               Text(description),
               const SizedBox(height: 8),
               Text(
-                '${formatRecordingDuration(selection.start.round())} – '
-                '${formatRecordingDuration(selection.end.round())}',
+                '${_clipTime(selectedTimes().start.round())} – '
+                '${_clipTime(selectedTimes().end.round())}',
               ),
-              Material(
-                type: MaterialType.transparency,
-                child: RangeSlider(
-                  min: 0,
-                  max: maxValue,
-                  values: selection,
-                  semanticFormatterCallback: (value) =>
-                      formatRecordingDuration(value.round()),
-                  onChanged: (value) => setDialog(() => selection = value),
+              if (wholeClips?.length != 1)
+                Material(
+                  type: MaterialType.transparency,
+                  child: RangeSlider(
+                    min: 0,
+                    max: maxValue,
+                    divisions: wholeClips?.length,
+                    values: selection,
+                    semanticFormatterCallback: (value) {
+                      if (wholeClips == null) {
+                        return formatRecordingDuration(value.round());
+                      }
+                      final boundary = value.round();
+                      return _clipTime(
+                        boundary == wholeClips.length
+                            ? wholeClips.last.endMs
+                            : wholeClips[boundary].offsetMs,
+                      );
+                    },
+                    onChanged: (value) => setDialog(() => selection = value),
+                  ),
                 ),
-              ),
             ],
           ),
           actions: [
@@ -717,27 +759,34 @@ class _QuickRecordingDetailScreenState
         return;
       }
       final label = recordingCloudVoiceLabel(voice);
+      final clips = recording.parts
+          .where((part) => part.hasAudio && !part.isPureSilence)
+          .toList();
+      if (clips.isEmpty) {
+        setState(() => _error = T('i18n.quick_cloud_no_audio'));
+        return;
+      }
       final range = await _chooseRange(
         recording,
         T('i18n.quick_cloud_retranscribe'),
         F('i18n.quick_cloud_scope', [label]),
         T('i18n.quick_cloud_retranscribe'),
+        wholeClips: clips,
       );
       if (range == null || !mounted || _canceled) return;
-      final targets = recording.parts
-          .where(
-            (part) =>
-                part.hasAudio &&
-                !part.isPureSilence &&
-                part.offsetMs < range.end &&
-                part.endMs > range.start,
-          )
-          .toList();
-      if (targets.isEmpty) {
-        setState(() => _error = T('i18n.quick_cloud_no_audio'));
-        return;
+      final targets = clips.sublist(range.start.round(), range.end.round());
+      final uploadMs = targets.fold(
+        0,
+        (total, part) => total + part.durationMs,
+      );
+      final intervals = <(int, int)>[];
+      for (final part in targets) {
+        if (intervals.isNotEmpty && intervals.last.$2 == part.offsetMs) {
+          intervals.last = (intervals.last.$1, part.endMs);
+        } else {
+          intervals.add((part.offsetMs, part.endMs));
+        }
       }
-      final uploadMs = targets.fold(0, (total, part) => total + part.durationMs);
       final confirmed = await showCupertinoDialog<bool>(
         context: context,
         builder: (dialog) => CupertinoAlertDialog(
@@ -745,8 +794,14 @@ class _QuickRecordingDetailScreenState
           content: Text(
             F('i18n.quick_cloud_confirm_body', [
               label,
-              formatRecordingDuration(uploadMs),
+              _clipTime(uploadMs),
               targets.length,
+              intervals
+                  .map(
+                    (interval) =>
+                        '${_clipTime(interval.$1)} – ${_clipTime(interval.$2)}',
+                  )
+                  .join('\n'),
             ]),
           ),
           actions: [
@@ -778,7 +833,8 @@ class _QuickRecordingDetailScreenState
         onProgress: (done, total) {
           if (mounted && !_canceled) {
             setState(
-              () => _jobProgress = F('i18n.quick_cloud_progress', [done, total]),
+              () =>
+                  _jobProgress = F('i18n.quick_cloud_progress', [done, total]),
             );
           }
         },
@@ -1656,7 +1712,8 @@ class _RecordingActivityBarPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (totalMs <= 0 || size.width <= 0) return;
-    final background = Paint()..color = IosColors.separator.withValues(alpha: 0.4);
+    final background = Paint()
+      ..color = IosColors.separator.withValues(alpha: 0.4);
     canvas.drawRRect(
       RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(2)),
       background,

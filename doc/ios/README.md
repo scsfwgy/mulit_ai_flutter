@@ -92,6 +92,7 @@ python3 scripts/render_watch_complications.py
 # 输出 build/complication-preview/statuses.png（生成文件不入库）
 xcrun swiftc -swift-version 5 -parse-as-library \
   ios/AILinkWatchShared/WatchComplicationSnapshot.swift \
+  ios/AILinkWatchShared/WatchChatShortcut.swift \
   scripts/watch_complication_tests.swift -o /tmp/ailink-watch-complication-tests
 /tmp/ailink-watch-complication-tests
 ```
@@ -177,10 +178,10 @@ xcrun swiftc -swift-version 5 -parse-as-library \
 
 ## Apple Watch 随手录音
 
-- Apple Watch 的 AI Link 聊天页底部可以点按开始、暂停和继续随手录音。暂停后点对勾结束。同一条录音的多个片段共用一个时间轴。手表捕获时维持一个音频输入，约每 25 秒封存一个 AAC 片段。聊天录音与随手录音轮流使用手表麦克风。
+- Apple Watch 从「设置 → 随手录音」进入录音专页，可开始、暂停、继续或结束录音。表盘「随手录音」入口会打开专页，读取手表当前状态后开始或结束录音。同一条录音的多个片段共用一个时间轴。手表约每 25 秒封存一个 AAC 片段，聊天录音与随手录音轮流使用麦克风。
 - 手表将片段和录制状态各自加入 WatchConnectivity 队列。iPhone 校验文件后落盘，手表收到确认后才释放本地副本。断连后已封存的片段留在手表。来电或音频会话中断会标记为可继续；进程被终止时，已封存的片段可恢复。
-- iPhone 会话侧栏的「随手录音」可回听、看分段时间和文字。页面前台依序用内置 SenseVoiceSmall 转写，离开后已完成的片段可继续查看。用户点选总结范围后，所选片段的文字交给聊天模型，结果随录音保存。删除录音时保留删除标记，拒绝乱序抵达的同一条录音。
-- 真机验收包括 Apple Watch 放下手腕、离开手机、抬腕暂停及继续、重连补传，iPhone 断网转写、联网总结，以及双方原有聊天。系统中断和强制结束时，未封存的片段可能无法恢复。
+- iPhone 会话侧栏的「随手录音」可回听、看分段时间和文字。页面前台依序用内置 SenseVoiceSmall 转写，总结时才将所选文字发送给配置的模型。云端重新转写按完整片段选择，确认界面列出将上传的时间区间、总时长和费用提示。删除整条录音时，删除标记拦住迟到的音频和转写结果。
+- 真机验收包括表盘开始后立即回表盘并点按结束、Apple Watch 放下手腕、离开手机、抬腕暂停及继续、重连补传、iPhone 断网转写和联网总结，以及双方原有聊天。系统中断和强制结束时，未封存的片段可能无法恢复。
 
 ## 分享扩展与本机签名（2026-10-26）
 

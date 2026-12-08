@@ -110,7 +110,7 @@ private struct RecordingLauncherEntry: TimelineEntry {
 
 private struct RecordingLauncherProvider: TimelineProvider {
   func placeholder(in context: Context) -> RecordingLauncherEntry {
-    RecordingLauncherEntry(date: .now, snapshot: .init(id: nil, recording: false, chinese: true))
+    RecordingLauncherEntry(date: .now, snapshot: .init(language: "zh"))
   }
 
   func getSnapshot(in context: Context, completion: @escaping (RecordingLauncherEntry) -> Void) {
@@ -124,7 +124,7 @@ private struct RecordingLauncherProvider: TimelineProvider {
   private var entry: RecordingLauncherEntry {
     let snapshot = WatchComplicationStore()
       .load(WatchRecordingShortcut.Snapshot.self, account: WatchRecordingShortcut.account)
-      ?? .init(id: nil, recording: false, chinese: true)
+      ?? .init(language: "zh")
     return RecordingLauncherEntry(date: .now, snapshot: snapshot)
   }
 }
@@ -134,10 +134,8 @@ private struct RecordingLauncherView: View {
   let snapshot: WatchRecordingShortcut.Snapshot
 
   var body: some View {
-    let title = snapshot.id == nil
-      ? (snapshot.chinese ? "开始录音" : "Start recording")
-      : (snapshot.chinese ? "结束录音" : "Finish recording")
-    let symbol = snapshot.id == nil ? "record.circle" : "stop.circle.fill"
+    let title = snapshot.language == "en" ? "Quick Recording" : "随手录音"
+    let symbol = "waveform"
     Group {
       if family == .accessoryCircular {
         ZStack {
@@ -149,7 +147,7 @@ private struct RecordingLauncherView: View {
           .lineLimit(1).minimumScaleFactor(0.7)
       }
     }
-    .widgetURL(WatchRecordingShortcut.url(snapshot))
+    .widgetURL(WatchRecordingShortcut.toggleURL)
     .containerBackground(.fill.tertiary, for: .widget)
     .accessibilityLabel(title)
   }

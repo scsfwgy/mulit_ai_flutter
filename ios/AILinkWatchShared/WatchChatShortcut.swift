@@ -5,13 +5,16 @@ import Foundation
 enum WatchChatShortcut {
   static let kind = "AILinkChatLauncher"
 
+  static var scheme: String {
+    Bundle.main.object(forInfoDictionaryKey: "AILinkWatchURLScheme") as? String ?? "ailink-watch"
+  }
+
   static var chatURL: URL {
-    let scheme = Bundle.main.object(forInfoDictionaryKey: "AILinkWatchURLScheme") as? String ?? "ailink-watch"
-    return URL(string: "\(scheme)://chat")!
+    URL(string: "\(scheme)://chat")!
   }
 
   static func opensChat(_ url: URL) -> Bool {
-    url.scheme == chatURL.scheme && url.host == "chat"
+    url.scheme == scheme && url.host == "chat"
   }
 }
 
@@ -19,28 +22,21 @@ enum WatchRecordingShortcut {
   static let kind = "AILinkRecordingLauncher"
   static let account = "quick_recording_status"
 
-  enum Action: Equatable { case open, start, finish(UUID) }
+  enum Action: Equatable { case open, toggle, start, finish(UUID) }
 
   struct Snapshot: Codable, Equatable {
-    let id: UUID?
-    let recording: Bool
-    let chinese: Bool
+    let language: String
   }
 
-  static func url(_ snapshot: Snapshot) -> URL {
-    var components = URLComponents()
-    components.scheme = WatchChatShortcut.chatURL.scheme
-    components.host = "recording"
-    if let id = snapshot.id {
-      components.queryItems = [URLQueryItem(name: "finish", value: id.uuidString)]
-    } else {
-      components.queryItems = [URLQueryItem(name: "start", value: "1")]
-    }
-    return components.url!
+  static var toggleURL: URL {
+    URL(string: "\(WatchChatShortcut.scheme)://recording/toggle")!
   }
 
   static func action(_ url: URL) -> Action? {
-    guard url.scheme == WatchChatShortcut.chatURL.scheme, url.host == "recording" else { return nil }
+    guard url.scheme == WatchChatShortcut.scheme, url.host == "recording" else { return nil }
+    if url == toggleURL { return .toggle }
+    // Older complication timelines may still send the original explicit actions.
+    guard url.path.isEmpty else { return .open }
     let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
     guard let item = items?.first, items?.count == 1 else { return .open }
     if item.name == "start", item.value == "1" { return .start }

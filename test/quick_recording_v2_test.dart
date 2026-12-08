@@ -310,7 +310,7 @@ void main() {
   );
 
   testWidgets(
-    'Cloud re-transcription requires confirmation before calling VoiceClient',
+    'Cloud confirmation lists whole clips and sends only the confirmed selection',
     timeout: const Timeout(Duration(seconds: 15)),
     (tester) async {
       late Directory root;
@@ -318,28 +318,34 @@ void main() {
       await tester.runAsync(() async {
         root = await Directory.systemTemp.createTemp('qr-cloud-gate-');
         final folder = await Directory('${root.path}/$_id').create();
-        await File(
-          '${folder.path}/part-0.m4a',
-        ).writeAsBytes(List.filled(1024, 3));
-        await File('${folder.path}/part-0.json').writeAsString(
-          jsonEncode({
-            'id': _id,
-            'index': 0,
-            'createdAt': _start,
-            'startedAt': _start,
-            'durationMs': 25000,
-          }),
-        );
-        await File('${folder.path}/text-0.txt').writeAsString('本地转写');
-        await File('${folder.path}/activity-0.json').writeAsString(
-          jsonEncode({
-            'spans': [
-              {'start': 0, 'end': 25000, 'kind': 'speech'},
-            ],
-          }),
-        );
+        for (var index = 0; index < 3; index++) {
+          final kind = index == 1 ? 'silence' : 'speech';
+          await File('${folder.path}/part-$index.m4a').writeAsBytes([1]);
+          await File('${folder.path}/part-$index.json').writeAsString(
+            jsonEncode({
+              'id': _id,
+              'index': index,
+              'createdAt': _start,
+              'startedAt': _start + 25000 * index,
+              'durationMs': 25000,
+            }),
+          );
+          await File('${folder.path}/text-$index.txt')
+              .writeAsString(index == 1 ? '' : '本地转写');
+          await File('${folder.path}/activity-$index.json').writeAsString(
+            jsonEncode({
+              'spans': [
+                {'start': 0, 'end': 25000, 'kind': kind},
+              ],
+            }),
+          );
+        }
         await File('${folder.path}/state.json').writeAsString(
-          jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 1}),
+          jsonEncode({
+            'createdAt': _start,
+            'phase': 'finished',
+            'partCount': 3,
+          }),
         );
         library = _TestQuickRecordingLibrary(root);
         await library.refresh();
@@ -349,90 +355,211 @@ void main() {
         await root.delete(recursive: true);
       });
 
-    final voiceConfig = VoiceProviderConfig(
-      id: 'cloud-1',
-      name: 'Cloud ASR',
-      protocol: VoiceProtocol.openAi,
-      baseUrl: 'https://api.example.com/v1',
-      asrModel: 'whisper-1',
-      ttsModel: '',
-      voice: '',
-    );
-    final store = _FakeChatStore()
-      ..voiceList.add(voiceConfig)
-      ..voiceKeys['cloud-1'] = 'fake-api-key'
-      ..values[RecordingSettings.cloudKey] = 'cloud-1';
-    final settings = RecordingSettings(store);
+      final voiceConfig = VoiceProviderConfig(
+        id: 'cloud-1',
+        name: 'Cloud ASR',
+        protocol: VoiceProtocol.openAi,
+        baseUrl: 'https://api.example.com/v1',
+        asrModel: 'whisper-1',
+        ttsModel: '',
+        voice: '',
+      );
+      final store = _FakeChatStore()
+        ..voiceList.add(voiceConfig)
+        ..voiceKeys['cloud-1'] = 'fake-api-key'
+        ..values[RecordingSettings.cloudKey] = 'cloud-1';
+      final settings = RecordingSettings(store);
 
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
-      call,
-    ) async {
-      if (call.method == 'pcm') return Uint8List(3200);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final loaded = <int>[];
+      messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+        call,
+      ) async {
+        if (call.method == 'pcm') {
+          loaded.add((call.arguments as Map)['index'] as int);
+          return Uint8List(3200);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          QuickRecordingLibrary.channel,
+          null,
+        ),
+      );
+
+      var uploads = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingDetailScreen(
+            id: _id,
+            library: library,
+            summaryAccess: () async => true,
+            recordingSettings: settings,
+            cloudClientFactory: (cfg, key) => VoiceClient(
+              cfg,
+              key,
+              client: MockClient((_) async {
+                uploads++;
+                return http.Response.bytes(
+                  utf8.encode(jsonEncode({'text': '云端新结果'})),
+                  200,
+                  headers: {'content-type': 'application/json; charset=utf-8'},
+                );
+              }),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('云端大模型重新转写'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('云端大模型重新转写').last);
+      await tester.pumpAndSettle();
+
+      // Explicit token/cost warning dialog must appear before any upload!
+      expect(find.text('确认上传原音到云端？'), findsOneWidget);
+      expect(find.textContaining('Token'), findsOneWidget);
+      expect(find.textContaining('0:00 – 0:25\n0:50 – 1:15'), findsOneWidget);
+      expect(uploads, 0);
+
+      // Canceling does not upload.
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(uploads, 0);
+
+      // Confirming uploads and switches to cloud transcript view.
+      await tester.tap(find.text('云端大模型重新转写'));
+      await tester.pumpAndSettle();
+      final range = tester.widget<RangeSlider>(find.byType(RangeSlider));
+      expect(range.divisions, 2);
+      range.onChanged!(const RangeValues(1, 2));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('云端大模型重新转写').last);
+      await tester.pumpAndSettle();
+      final confirmation = find.byType(CupertinoAlertDialog);
+      expect(
+        find.descendant(of: confirmation, matching: find.textContaining('0:50 – 1:15')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: confirmation, matching: find.textContaining('0:00 – 0:25')),
+        findsNothing,
+      );
+      await tester.tap(find.text('确认上传转写'));
+      await tester.pump();
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+
+      expect(uploads, 1);
+      expect(loaded, [2]);
+      await tester.scrollUntilVisible(
+        find.text('云端新结果'),
+        150,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      expect(find.text('云端新结果'), findsOneWidget);
+      expect(formatRecordingBytes(1024), '1.0 KB');
+    },
+  );
+
+  testWidgets('resuming after a paused cross-clip seek loads the new file', (
+    tester,
+  ) async {
+    final library = QuickRecordingLibrary()
+      ..recordings = [
+        QuickRecording(
+          id: _id,
+          createdAt: DateTime.fromMillisecondsSinceEpoch(_start),
+          phase: QuickRecordingPhase.finished,
+          expectedCount: 2,
+          parts: [
+            for (var index = 0; index < 2; index++)
+              QuickRecordingPart(
+                index: index,
+                offsetMs: index * 25000,
+                durationMs: 25000,
+                path: '/part-$index.m4a',
+                transcript: 'clip $index',
+                audioBytes: 1,
+              ),
+          ],
+        ),
+      ];
+    addTearDown(library.dispose);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const player = MethodChannel('xyz.luan/audioplayers');
+    const global = MethodChannel('xyz.luan/audioplayers.global');
+    const globalEvents = MethodChannel('xyz.luan/audioplayers.global/events');
+    late MethodChannel playerEvents;
+    final sources = <String>[];
+    final seeks = <int>[];
+    messenger.setMockMethodCallHandler(global, (_) async => null);
+    messenger.setMockMethodCallHandler(globalEvents, (_) async => null);
+    messenger.setMockMethodCallHandler(player, (call) async {
+      final args = call.arguments as Map;
+      Future<void> sendEvent(String event, [Object? value]) =>
+          messenger.handlePlatformMessage(
+            playerEvents.name,
+            const StandardMethodCodec().encodeSuccessEnvelope({
+              'event': event,
+              'value': value,
+            }),
+            null,
+          );
+      switch (call.method) {
+        case 'create':
+          playerEvents = MethodChannel(
+            'xyz.luan/audioplayers/events/${args['playerId']}',
+          );
+          messenger.setMockMethodCallHandler(playerEvents, (_) async => null);
+        case 'setSourceUrl':
+          sources.add(args['url'] as String);
+          await sendEvent('audio.onPrepared', true);
+        case 'seek':
+          seeks.add(args['position'] as int);
+          await sendEvent('audio.onSeekComplete');
+      }
       return null;
     });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(
-        QuickRecordingLibrary.channel,
-        null,
-      ),
-    );
 
-    var uploads = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: QuickRecordingDetailScreen(
           id: _id,
           library: library,
           summaryAccess: () async => true,
-          recordingSettings: settings,
-          cloudClientFactory: (cfg, key) => VoiceClient(
-            cfg,
-            key,
-            client: MockClient((_) async {
-              uploads++;
-              return http.Response.bytes(
-                utf8.encode(jsonEncode({'text': '云端新结果'})),
-                200,
-                headers: {'content-type': 'application/json; charset=utf-8'},
-              );
-            }),
-          ),
         ),
       ),
     );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('云端大模型重新转写'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('云端大模型重新转写').last);
-    await tester.pumpAndSettle();
-
-    // Explicit token/cost warning dialog must appear before any upload!
-    expect(find.text('确认上传原音到云端？'), findsOneWidget);
-    expect(find.textContaining('Token'), findsOneWidget);
-    expect(uploads, 0);
-
-    // Canceling does not upload.
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    expect(uploads, 0);
-
-    // Confirming uploads and switches to cloud transcript view.
-    await tester.tap(find.text('云端大模型重新转写'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('云端大模型重新转写').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('确认上传转写'));
+    await tester.tap(find.byIcon(CupertinoIcons.play_circle_fill));
     await tester.pump();
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    });
+    await tester.pump();
+    expect(sources, ['/part-0.m4a']);
+    await tester.tap(find.byIcon(CupertinoIcons.pause_circle_fill));
     await tester.pumpAndSettle();
 
-    expect(uploads, 1);
-    expect(find.text('云端新结果'), findsOneWidget);
-    expect(formatRecordingBytes(1024), '1.0 KB');
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    slider.onChangeStart!(0);
+    slider.onChanged!(30000);
+    slider.onChangeEnd!(30000);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.play_circle_fill));
+    await tester.pump();
+    await tester.pump();
+    expect(sources, ['/part-0.m4a', '/part-1.m4a']);
+    expect(seeks, [5000]);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    for (final channel in [player, global, globalEvents, playerEvents]) {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
   });
 }

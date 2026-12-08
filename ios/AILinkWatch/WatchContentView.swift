@@ -54,7 +54,11 @@ struct WatchContentView: View {
     } message: {
       Text(session.configurationGuidance)
     }
-    .onAppear { session.refreshPhoneSettings() }
+    .onAppear {
+      session.refreshPhoneSettings()
+      session.quickRecording.publishShortcut()
+      runRecordingAction()
+    }
     .alert(label("清除手表数据？", "Clear watch data?"), isPresented: $confirmClear) {
       Button(label("清除", "Clear"), role: .destructive) { session.clearLocalData() }
       Button(label("取消", "Cancel"), role: .cancel) {}
@@ -89,11 +93,15 @@ struct WatchContentView: View {
     guard scenePhase == .active, page == 2, let action = pendingRecordingAction else { return }
     pendingRecordingAction = nil
     let quick = session.quickRecording
+    guard !quick.requesting else { return }
     switch action {
+    case .toggle:
+      if quick.state == nil { session.toggleQuickRecording() }
+      else { quick.finish() }
     case .start:
-      if quick.state == nil && !quick.requesting { session.toggleQuickRecording() }
+      if quick.state == nil { session.toggleQuickRecording() }
     case .finish(let id):
-      if quick.state?.id == id.uuidString && !quick.requesting { quick.finish() }
+      if quick.state?.id == id.uuidString { quick.finish() }
     case .open: break
     }
   }

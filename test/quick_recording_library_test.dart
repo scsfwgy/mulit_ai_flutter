@@ -145,6 +145,48 @@ void main() {
     },
   );
 
+  test('a delayed transcript cannot recreate a deleted recording', () async {
+    await _part(folder, 0);
+    final started = Completer<void>();
+    final reply = Completer<Map<String, Object?>>();
+    final drained = Completer<void>();
+    library.addListener(() {
+      if (reply.isCompleted &&
+          library.transcribing == null &&
+          !drained.isCompleted) {
+        drained.complete();
+      }
+    });
+    messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+      call,
+    ) async {
+      switch (call.method) {
+        case 'analyze':
+          started.complete();
+          return reply.future;
+        case 'delete':
+          final deleted = await Directory('${root.path}/deleted').create();
+          await File('${deleted.path}/$_id').create();
+          await folder.delete(recursive: true);
+          return null;
+      }
+      throw StateError(call.method);
+    });
+
+    library.open();
+    await started.future.timeout(const Duration(seconds: 5));
+    await library.delete(_id);
+    reply.complete({
+      'text': 'deleted transcript',
+      'spans': [
+        {'start': 0, 'end': 25000, 'kind': 'speech'},
+      ],
+    });
+    await drained.future.timeout(const Duration(seconds: 5));
+    expect(await folder.exists(), isFalse);
+    expect(library.byId(_id), isNull);
+  });
+
   test(
     'deleted audio preserves transcripts, corrections, cloud text and summary',
     () async {

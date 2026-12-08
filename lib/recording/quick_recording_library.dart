@@ -423,14 +423,16 @@ class QuickRecordingLibrary extends ChangeNotifier {
       final transcript = needsText
           ? ((answer?['text'] as String?) ?? '').trim()
           : null;
-      if (transcript != null) {
-        await _save(key.$1, 'text-${key.$2}.txt', transcript);
+      if (transcript != null &&
+          !await _save(key.$1, 'text-${key.$2}.txt', transcript)) {
+        return;
       }
-      await _save(
+      final saved = await _save(
         key.$1,
         'activity-${key.$2}.json',
         jsonEncode({'spans': answer!['spans']}),
       );
+      if (!saved) return;
       recordings = [
         for (final recording in recordings)
           recording.id == key.$1
@@ -484,7 +486,9 @@ class QuickRecordingLibrary extends ChangeNotifier {
     Map<int, String> parts,
   ) async {
     for (final part in parts.entries) {
-      await _save(id, _editionFileName(version, part.key), part.value);
+      if (!await _save(id, _editionFileName(version, part.key), part.value)) {
+        break;
+      }
     }
     await refresh();
   }
@@ -494,14 +498,23 @@ class QuickRecordingLibrary extends ChangeNotifier {
     await refresh();
   }
 
-  Future<void> _save(String id, String name, String content) async {
-    if (!_idPattern.hasMatch(id)) return;
+  Future<bool> _save(String id, String name, String content) async {
+    if (!_idPattern.hasMatch(id)) return false;
     final root = await _resolveRoot();
-    final destination = p.join(root.path, id, name);
-    await Directory(p.dirname(destination)).create(recursive: true);
+    final folder = Directory(p.join(root.path, id));
+    final tombstone = File(p.join(root.path, 'deleted', id));
+    if (await tombstone.exists() || !await folder.exists()) return false;
+    final destination = p.join(folder.path, name);
     final temp = File('$destination.partial');
-    await temp.writeAsString(content, flush: true);
-    await temp.rename(destination);
+    try {
+      // Only the Watch inbox can create a recording directory.
+      await temp.writeAsString(content, flush: true);
+      await temp.rename(destination);
+      return true;
+    } on FileSystemException {
+      if (await tombstone.exists() || !await folder.exists()) return false;
+      rethrow;
+    }
   }
 
   @override

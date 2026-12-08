@@ -110,13 +110,7 @@ private final class QuickRecordingWriter {
 
 @MainActor
 final class WatchQuickRecording: ObservableObject {
-  @Published private(set) var state: QuickRecordingState? {
-    didSet {
-      if oldValue?.id != state?.id || oldValue?.phase != state?.phase {
-        publishShortcut()
-      }
-    }
-  }
+  @Published private(set) var state: QuickRecordingState?
   @Published private(set) var requesting = false
   @Published private(set) var storageError = false
   @Published private(set) var permissionDenied = false
@@ -418,8 +412,7 @@ final class WatchQuickRecording: ObservableObject {
   func publishShortcut() {
     let store = WatchComplicationStore()
     let snapshot = WatchRecordingShortcut.Snapshot(
-      id: state.flatMap { UUID(uuidString: $0.id) }, recording: state?.phase == .recording,
-      chinese: UserDefaults.standard.string(forKey: "ai_link_phone_language") != "en"
+      language: UserDefaults.standard.string(forKey: "ai_link_phone_language") ?? "zh"
     )
     if store.load(WatchRecordingShortcut.Snapshot.self, account: WatchRecordingShortcut.account) != snapshot,
        store.save(snapshot, account: WatchRecordingShortcut.account) {
