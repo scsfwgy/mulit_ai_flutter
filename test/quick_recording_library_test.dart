@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
@@ -534,6 +535,197 @@ void main() {
       expect(cached?.last.text, '说话人二的内容');
       expect(voiceCalls, isEmpty);
       expect(recordingChannelCalls, 0);
+    },
+  );
+
+  test(
+    'RecordingSpeakerSegment.readList, mergeConsecutiveSpeakerTurns, and formatSpeakerTurnsText handle segments and consecutive turns',
+    () {
+      final segments = RecordingSpeakerSegment.readList([
+        {
+          'part': 0,
+          'start': 0,
+          'end': 8000,
+          'globalStart': 0,
+          'speakers': [1],
+        },
+        {
+          'part': 0,
+          'start': 8500,
+          'end': 15000,
+          'globalStart': 8500,
+          'speakers': [1, 2],
+        },
+      ]);
+      expect(segments, hasLength(2));
+      expect(segments!.first.part, 0);
+      expect(segments.last.speakers, [1, 2]);
+      expect(
+        RecordingSpeakerSegment.readList([
+          {
+            'part': 0,
+            'start': 1000,
+            'end': 1000,
+            'globalStart': 1000,
+            'speakers': [1],
+          },
+        ]),
+        isNull,
+      );
+
+      final merged = mergeConsecutiveSpeakerTurns(const [
+        RecordingSpeakerTurn(0, [1], '第一句'),
+        RecordingSpeakerTurn(4000, [1], '第二句'),
+        RecordingSpeakerTurn(9000, [2], '第三句'),
+      ]);
+      expect(merged, hasLength(2));
+      expect(merged.first.startMs, 0);
+      expect(merged.first.text, '第一句\n第二句');
+      expect(
+        formatSpeakerTurnsText(const [
+          RecordingSpeakerTurn(0, [1], '第一句'),
+          RecordingSpeakerTurn(4000, [1], '第二句'),
+          RecordingSpeakerTurn(9000, [2], '第三句'),
+        ]),
+        '说话人 1：第一句\n第二句\n说话人 2：第三句',
+      );
+    },
+  );
+
+  test(
+    'automatic speaker diarization runs on iOS when installed, persists across audio removal, and skips when speaker model is missing',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      await _part(
+        folder,
+        0,
+        text: '原始零',
+        spans: [
+          {'start': 0, 'end': 25000, 'kind': 'speech'},
+        ],
+      );
+      await _part(
+        folder,
+        1,
+        text: '原始一',
+        spans: [
+          {'start': 0, 'end': 25000, 'kind': 'speech'},
+        ],
+      );
+      await File('${folder.path}/state.json').writeAsString(
+        jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 2}),
+      );
+
+      var speakersInstalled = false;
+      final calls = <String>[];
+      final voiceCalls = <String>[];
+      messenger.setMockMethodCallHandler(SystemVoice.channel, (call) async {
+        voiceCalls.add(call.method);
+        if (call.method == 'offlineModelStatuses') {
+          return {
+            'sensevoice': {
+              'installed': true,
+              'bytes': 228 * 1024 * 1024,
+              'partialBytes': 0,
+            },
+            'qwen': {'installed': false, 'bytes': 0, 'partialBytes': 0},
+            'speakers': {
+              'installed': speakersInstalled,
+              'bytes': speakersInstalled ? 34 * 1024 * 1024 : 0,
+              'partialBytes': 0,
+            },
+          };
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+        call,
+      ) async {
+        calls.add(call.method);
+        if (call.method == 'diarizeSpeakers') {
+          return [
+            {
+              'part': 0,
+              'start': 0,
+              'end': 10000,
+              'globalStart': 0,
+              'speakers': [1],
+            },
+            {
+              'part': 1,
+              'start': 0,
+              'end': 12000,
+              'globalStart': 25000,
+              'speakers': [2],
+            },
+          ];
+        }
+        if (call.method == 'transcribeSegments') {
+          final args = call.arguments as Map;
+          final index = args['index'] as int;
+          expect(args['model'], 'sensevoice-small');
+          return index == 0
+              ? [
+                  {
+                    'start': 0,
+                    'speakers': [1],
+                    'text': '你好',
+                  },
+                ]
+              : [
+                  {
+                    'start': 25000,
+                    'speakers': [2],
+                    'text': '收到',
+                  },
+                ];
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemVoice.channel, null));
+
+      library.open();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(calls, isEmpty);
+      expect(voiceCalls, isNot(contains('prepareSpeakerModels')));
+
+      speakersInstalled = true;
+      final done = Completer<void>();
+      library.addListener(() {
+        final rec = library.byId(_id);
+        if (!done.isCompleted &&
+            rec != null &&
+            rec.hasSpeakerSegments &&
+            !rec.needsSpeakerLocalWork) {
+          done.complete();
+        }
+      });
+      library.refreshSpeakerAvailability();
+      await done.future.timeout(const Duration(seconds: 5));
+
+      expect(calls, ['diarizeSpeakers', 'transcribeSegments', 'transcribeSegments']);
+      expect(await File('${folder.path}/speaker-segments.json').exists(), isTrue);
+      expect(await File('${folder.path}/local-speakers-0.json').exists(), isTrue);
+      expect(await File('${folder.path}/local-speakers-1.json').exists(), isTrue);
+
+      // Delete original audio and reload in a fresh library instance: speaker text remains.
+      await File('${folder.path}/audio-removed').writeAsString('');
+      await File('${folder.path}/part-0.m4a').delete();
+      await File('${folder.path}/part-1.m4a').delete();
+      final reloaded = QuickRecordingLibrary(root);
+      addTearDown(reloaded.dispose);
+      await reloaded.refresh();
+      final rec = reloaded.byId(_id)!;
+      expect(rec.hasSpeakerSegments, isTrue);
+      expect(rec.speakerCount, 2);
+      expect(rec.parts[0].text(RecordingTextVersion.local), '说话人 1：你好');
+      expect(rec.parts[0].correctionSource, '说话人 1：你好');
+      expect(
+        rec.parts[1].textForSummary(RecordingTextVersion.local),
+        '说话人 2：收到',
+      );
     },
   );
 }

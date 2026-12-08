@@ -63,30 +63,7 @@ class _FakeChatStore extends Fake implements ChatStore {
 }
 
 class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
-  _TestQuickRecordingLibrary(super.root, {this.mockSpeakerTurns});
-
-  final List<RecordingSpeakerTurn>? mockSpeakerTurns;
-
-  @override
-  Future<bool> hasCachedSpeakerTranscript(
-    String id,
-    RecordingSpeakerModel model,
-  ) async => false;
-
-  @override
-  Future<List<RecordingSpeakerTurn>?> speakerTranscript(
-    String id,
-    RecordingSpeakerModel model,
-  ) async {
-    if (mockSpeakerTurns != null) {
-      await QuickRecordingLibrary.channel.invokeListMethod<Object?>(
-        'transcribeSpeakers',
-        {'id': id, 'model': model.id},
-      );
-      return mockSpeakerTurns;
-    }
-    return super.speakerTranscript(id, model);
-  }
+  _TestQuickRecordingLibrary(super.root);
 
   @override
   Future<void> saveEdition(
@@ -103,6 +80,7 @@ class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
             phase: rec.phase,
             expectedCount: rec.expectedCount,
             summary: rec.summary,
+            speakerSegments: rec.speakerSegments,
             parts: [
               for (final part in rec.parts)
                 if (parts.containsKey(part.index))
@@ -126,6 +104,8 @@ class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
                     cloudFailed: version != RecordingTextVersion.cloud && part.cloudFailed,
                     audioBytes: part.audioBytes,
                     activity: part.activity,
+                    localSpeakers: part.localSpeakers,
+                    qwenSpeakers: part.qwenSpeakers,
                   )
                 else
                   part,
@@ -772,7 +752,7 @@ void main() {
   });
 
   testWidgets(
-    'QuickRecordingTranscriptScreen shows speaker transcription on iOS and hides it on Android',
+    'QuickRecordingTranscriptScreen integrates speakers directly into transcript tabs on iOS and hides on Android',
     (tester) async {
       late Directory root;
       late QuickRecordingLibrary library;
@@ -790,16 +770,17 @@ void main() {
           }),
         );
         await File('${folder.path}/text-0.txt').writeAsString('普通全文内容');
+        await File('${folder.path}/activity-0.json').writeAsString(
+          jsonEncode({
+            'spans': [
+              {'start': 0, 'end': 25000, 'kind': 'speech'},
+            ],
+          }),
+        );
         await File('${folder.path}/state.json').writeAsString(
           jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 1}),
         );
-        library = _TestQuickRecordingLibrary(
-          root,
-          mockSpeakerTurns: const [
-            RecordingSpeakerTurn(0, [1, 2], '一起讨论方案'),
-            RecordingSpeakerTurn(65000, [1], '由我来跟进'),
-          ],
-        );
+        library = _TestQuickRecordingLibrary(root);
         await library.refresh();
       });
       addTearDown(() async {
@@ -812,7 +793,8 @@ void main() {
       var speakersInstalled = false;
       var senseVoiceInstalled = false;
       final voiceCalls = <String>[];
-      var speakerTranscribeCalls = 0;
+      var diarizeCalls = 0;
+      var segmentCalls = 0;
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'Clipboard.setData') {
           copied = (call.arguments as Map)['text'] as String;
@@ -841,8 +823,27 @@ void main() {
       messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
         call,
       ) async {
-        if (call.method == 'transcribeSpeakers') {
-          speakerTranscribeCalls++;
+        if (call.method == 'diarizeSpeakers') {
+          diarizeCalls++;
+          return [
+            {
+              'part': 0,
+              'start': 0,
+              'end': 10000,
+              'globalStart': 0,
+              'speakers': [1, 2],
+            },
+            {
+              'part': 0,
+              'start': 12000,
+              'end': 24000,
+              'globalStart': 65000,
+              'speakers': [1],
+            },
+          ];
+        }
+        if (call.method == 'transcribeSegments') {
+          segmentCalls++;
           return [
             {
               'start': 0,
@@ -875,7 +876,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text(T('i18n.quick_speaker_transcript')), findsNothing);
+      expect(find.text(T('i18n.quick_speakers_identify')), findsNothing);
 
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       await tester.pumpWidget(
@@ -888,45 +889,49 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(T('i18n.quick_speaker_transcript')), findsOneWidget);
+      expect(find.text(T('i18n.quick_speakers_identify')), findsOneWidget);
 
-      await tester.tap(find.text(T('i18n.quick_speaker_transcript')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(T('i18n.sensevoice_local')));
+      await tester.tap(find.text(T('i18n.quick_speakers_identify')));
       await tester.pumpAndSettle();
       expect(find.text(T('i18n.offline_model_required_title')), findsOneWidget);
       expect(find.text(T('i18n.offline_model_go_voice_settings')), findsOneWidget);
-      expect(speakerTranscribeCalls, 0);
+      expect(diarizeCalls, 0);
       expect(voiceCalls, isNot(contains('prepareSpeakerModels')));
       await tester.tap(find.text(T('i18n.cancel')));
       await tester.pumpAndSettle();
 
       speakersInstalled = true;
-      await tester.tap(find.text(T('i18n.quick_speaker_transcript')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(T('i18n.sensevoice_local')));
-      await tester.pumpAndSettle();
-      expect(find.text(T('i18n.offline_model_required_title')), findsOneWidget);
-      await tester.tap(find.text(T('i18n.cancel')));
-      await tester.pumpAndSettle();
-
       senseVoiceInstalled = true;
-      await tester.tap(find.text(T('i18n.quick_speaker_transcript')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(T('i18n.sensevoice_local')));
+      await tester.tap(find.text(T('i18n.quick_speakers_identify')));
+      await tester.pump();
+      for (var i = 0; i < 40; i++) {
+        if (library.byId(_id)?.hasLocalSpeakers == true &&
+            library.diarizingId == null &&
+            library.speakerTranscribing == null) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('00:00  说话人 1 / 说话人 2'), findsOneWidget);
-      expect(find.textContaining('01:05  说话人 1'), findsOneWidget);
-      expect(find.textContaining('一起讨论方案'), findsOneWidget);
+      expect(diarizeCalls, 1);
+      expect(segmentCalls, 1);
+      expect(find.text(T('i18n.quick_speakers_identify')), findsNothing);
+      final richText = tester.widget<SelectableText>(
+        find.byType(SelectableText).first,
+      );
+      final plain = richText.textSpan!.toPlainText();
+      expect(plain, contains('00:00  说话人 1 / 说话人 2'));
+      expect(plain, contains('01:05  说话人 1'));
+      expect(plain, contains('一起讨论方案'));
 
       await tester.tap(find.byIcon(CupertinoIcons.doc_on_doc));
       await tester.pumpAndSettle();
       expect(copied, contains('说话人 1 / 说话人 2'));
-
-      await tester.tap(find.text(T('i18n.quick_version_local')));
-      await tester.pumpAndSettle();
-      expect(find.text('普通全文内容'), findsOneWidget);
+      expect(copied, contains('由我来跟进'));
       debugDefaultTargetPlatformOverride = null;
     },
   );
@@ -1157,6 +1162,186 @@ void main() {
         find.text('手表每 25 秒自动同步一段并离线转写，页面会自动刷新。'),
         findsNothing,
       );
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'QuickRecordingDetailScreen renders inline speaker turns and reuses speaker segments for Qwen',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      late Directory root;
+      late QuickRecordingLibrary library;
+      await tester.runAsync(() async {
+        root = await Directory.systemTemp.createTemp('qr-speaker-detail-');
+        final folder = await Directory('${root.path}/$_id').create();
+        await File('${folder.path}/part-0.m4a').writeAsBytes([1, 2, 3]);
+        await File('${folder.path}/part-0.json').writeAsString(
+          jsonEncode({
+            'id': _id,
+            'index': 0,
+            'createdAt': _start,
+            'startedAt': _start,
+            'durationMs': 25000,
+          }),
+        );
+        await File('${folder.path}/text-0.txt').writeAsString('原始文字');
+        await File('${folder.path}/activity-0.json').writeAsString(
+          jsonEncode({
+            'spans': [
+              {'start': 0, 'end': 25000, 'kind': 'speech'},
+            ],
+          }),
+        );
+        await File('${folder.path}/speaker-segments.json').writeAsString(
+          jsonEncode({
+            'version': 1,
+            'segments': [
+              {
+                'part': 0,
+                'start': 0,
+                'end': 12000,
+                'globalStart': 0,
+                'speakers': [1],
+              },
+              {
+                'part': 0,
+                'start': 12500,
+                'end': 24000,
+                'globalStart': 12500,
+                'speakers': [2],
+              },
+            ],
+          }),
+        );
+        await File('${folder.path}/local-speakers-0.json').writeAsString(
+          jsonEncode({
+            'turns': [
+              {
+                'start': 0,
+                'speakers': [1],
+                'text': '你好，开始讨论。',
+              },
+              {
+                'start': 12500,
+                'speakers': [2],
+                'text': '好的，我看一下。',
+              },
+            ],
+          }),
+        );
+        await File('${folder.path}/state.json').writeAsString(
+          jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 1}),
+        );
+        library = QuickRecordingLibrary(root);
+        await library.refresh();
+      });
+      addTearDown(() async {
+        library.dispose();
+        await root.delete(recursive: true);
+      });
+
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(SystemVoice.channel, (call) async {
+        if (call.method == 'isQwenInstalled') return true;
+        return null;
+      });
+      messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+        call,
+      ) async {
+        calls.add(call);
+        if (call.method == 'transcribeSegments') {
+          return [
+            {
+              'start': 0,
+              'speakers': [1],
+              'text': 'Qwen 第一句',
+            },
+            {
+              'start': 12500,
+              'speakers': [2],
+              'text': 'Qwen 第二句',
+            },
+          ];
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemVoice.channel, null);
+        messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, null);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingDetailScreen(
+            id: _id,
+            library: library,
+            summaryAccess: () async => true,
+            recordingSettings: RecordingSettings(_FakeChatStore()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('已区分 2 位说话人'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('你好，开始讨论。'), 200);
+      expect(find.text('说话人 1'), findsOneWidget);
+      expect(find.text('你好，开始讨论。'), findsOneWidget);
+      expect(find.text('说话人 2'), findsOneWidget);
+      expect(find.text('好的，我看一下。'), findsOneWidget);
+
+      await tester.scrollUntilVisible(find.text('Qwen 离线转写'), -200);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Qwen 离线转写'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Qwen 离线转写').last);
+      await tester.pump();
+      for (var i = 0; i < 120; i++) {
+        if (library.byId(_id)?.hasQwenSpeakers == true &&
+            find.byType(CupertinoActivityIndicator).evaluate().isEmpty) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(calls.single.method, 'transcribeSegments');
+      expect((calls.single.arguments as Map)['model'], 'qwen3-asr-0.6b');
+      await tester.scrollUntilVisible(find.text('Qwen 第一句'), 200);
+      expect(find.text('Qwen 第一句'), findsOneWidget);
+      expect(find.text('Qwen 第二句'), findsOneWidget);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'QuickRecordingSettingsScreen toggles and persists auto speaker identification on iOS',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final store = _FakeChatStore();
+      final settings = RecordingSettings(store);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingSettingsScreen(settings: settings),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('自动识别说话人'), findsOneWidget);
+      final toggle = find.byType(CupertinoSwitch);
+      expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(await settings.autoIdentifySpeakers(), isFalse);
+      expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
       debugDefaultTargetPlatformOverride = null;
     },
   );

@@ -624,4 +624,39 @@ final class RunnerTests: XCTestCase {
     XCTAssertNil(anchor.now(uptime: 90, bootID: "boot-a"))
   }
 
+  func testSliceSpeakerTurnsSplitsAcrossClipsMergesShortGapsAndDropsSlivers() {
+    let clips: [(samples: Range<Int>, offsetMs: Int64)] = [
+      (0..<400_000, 0),
+      (400_000..<800_000, 25_000),
+    ]
+    let turns: [(range: Range<Int>, speakers: [Int])] = [
+      // Crosses clip boundary with only 150ms (2,400 samples) in clip 1 -> drop sliver in clip 1.
+      (16_000..<402_400, [1]),
+      // Same speaker after 200ms (3,200 samples) gap in clip 0? No, let's test within clip 1:
+      // Overlapping speakers [1, 2] in clip 1.
+      (416_000..<448_000, [1, 2]),
+      // Same speakers [1, 2] after 250ms (4,000 samples) -> merges into previous in clip 1.
+      (452_000..<480_000, [1, 2]),
+      // Same speakers [1, 2] after 400ms (6,400 samples) -> separate segment.
+      (486_400..<520_000, [1, 2]),
+      // Different speaker [2] right after -> separate segment.
+      (520_000..<560_000, [2]),
+    ]
+    let sliced = SenseVoiceRecognizer.sliceSpeakerTurns(turns, clipRanges: clips)
+    XCTAssertEqual(sliced, [
+      SenseVoiceRecognizer.SpeakerSegment(
+        part: 0, startMs: 1_000, endMs: 25_000, globalStartMs: 1_000, speakers: [1]
+      ),
+      SenseVoiceRecognizer.SpeakerSegment(
+        part: 1, startMs: 1_000, endMs: 5_000, globalStartMs: 26_000, speakers: [1, 2]
+      ),
+      SenseVoiceRecognizer.SpeakerSegment(
+        part: 1, startMs: 5_400, endMs: 7_500, globalStartMs: 30_400, speakers: [1, 2]
+      ),
+      SenseVoiceRecognizer.SpeakerSegment(
+        part: 1, startMs: 7_500, endMs: 10_000, globalStartMs: 32_500, speakers: [2]
+      ),
+    ])
+  }
+
 }

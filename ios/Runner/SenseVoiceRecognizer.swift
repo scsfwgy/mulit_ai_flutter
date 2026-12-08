@@ -21,6 +21,21 @@ final class SenseVoiceRecognizer {
     let offsetMs: Int64
   }
 
+  struct SpeakerSegment: Equatable {
+    let part: Int
+    let startMs: Int
+    let endMs: Int
+    let globalStartMs: Int64
+    let speakers: [Int]
+  }
+
+  struct ClipSegment {
+    let startMs: Int
+    let endMs: Int
+    let globalStartMs: Int64
+    let speakers: [Int]
+  }
+
   private let queue = DispatchQueue(label: "com.maxhall.ailink.sensevoice", qos: .userInitiated)
   // The queue owns the model and serializes loading, decoding and release.
   private var recognizer: OpaquePointer?
@@ -146,6 +161,22 @@ final class SenseVoiceRecognizer {
     return result
   }
 
+  func diarizeClips(_ clips: [RecordingClip],
+                    completion: @escaping (Result<[[String: Any]], Error>) -> Void) {
+    queue.async {
+      let outcome = Result { try self.diarizeClips(clips) }
+      DispatchQueue.main.async { completion(outcome) }
+    }
+  }
+
+  func transcribeSegments(_ url: URL, segments: [ClipSegment], model: Model,
+                          completion: @escaping (Result<[[String: Any]], Error>) -> Void) {
+    queue.async {
+      let outcome = Result { try self.transcribeSegments(url, segments: segments, model: model) }
+      DispatchQueue.main.async { completion(outcome) }
+    }
+  }
+
   func transcribeSpeakers(_ clips: [RecordingClip], model: Model,
                           completion: @escaping (Result<[[String: Any]], Error>) -> Void) {
     queue.async {
@@ -154,7 +185,96 @@ final class SenseVoiceRecognizer {
     }
   }
 
-  private func transcribeSpeakers(_ clips: [RecordingClip], model: Model) throws -> [[String: Any]] {
+  private func diarizeClips(_ clips: [RecordingClip]) throws -> [[String: Any]] {
+    try withConcatenatedPCM(clips) { audio, count, ranges in
+      // Diarization and decoding run sequentially so a large ASR model need not stay resident.
+      if let recognizer { SherpaOnnxDestroyOfflineRecognizer(recognizer) }
+      recognizer = nil
+      loadedModel = nil
+      let turns = try speakerTurns(audio, count: count)
+      return Self.sliceSpeakerTurns(turns, clipRanges: ranges).map { segment in
+        [
+          "part": segment.part,
+          "start": segment.startMs,
+          "end": segment.endMs,
+          "globalStart": segment.globalStartMs,
+          "speakers": segment.speakers,
+        ]
+      }
+    }
+  }
+
+  private func transcribeSegments(_ url: URL, segments: [ClipSegment], model: Model) throws -> [[String: Any]] {
+    let samples = try readClip(url)
+    return try samples.withUnsafeBufferPointer { buffer in
+      guard let base = buffer.baseAddress else { return [] }
+      var transcript: [[String: Any]] = []
+      for seg in segments {
+        let startSample = max(0, min(samples.count, seg.startMs * 16))
+        let endSample = max(startSample, min(samples.count, seg.endMs * 16))
+        guard endSample - startSample >= 1_600, !seg.speakers.isEmpty else { continue }
+        let slice = UnsafeBufferPointer(start: base + startSample, count: endSample - startSample)
+        let text = try decode(slice, model: model).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+          transcript.append([
+            "start": seg.globalStartMs,
+            "speakers": seg.speakers,
+            "text": text
+          ])
+        }
+      }
+      return transcript
+    }
+  }
+
+  static func sliceSpeakerTurns(
+    _ turns: [(range: Range<Int>, speakers: [Int])],
+    clipRanges: [(samples: Range<Int>, offsetMs: Int64)]
+  ) -> [SpeakerSegment] {
+    var result: [SpeakerSegment] = []
+    var firstClip = 0
+    for turn in turns {
+      while firstClip < clipRanges.count, clipRanges[firstClip].samples.upperBound <= turn.range.lowerBound {
+        firstClip += 1
+      }
+      for partIndex in firstClip..<clipRanges.count {
+        let clip = clipRanges[partIndex]
+        if clip.samples.lowerBound >= turn.range.upperBound { break }
+        let start = max(clip.samples.lowerBound, turn.range.lowerBound)
+        let end = min(clip.samples.upperBound, turn.range.upperBound)
+        guard end - start >= 4_000 else { continue }
+        let localStartMs = (start - clip.samples.lowerBound) / 16
+        let localEndMs = (end - clip.samples.lowerBound) / 16
+        let globalStartMs = clip.offsetMs + Int64(localStartMs)
+        if let last = result.last,
+           last.part == partIndex,
+           last.speakers == turn.speakers,
+           localStartMs - last.endMs <= 300 {
+          result[result.count - 1] = SpeakerSegment(
+            part: last.part,
+            startMs: last.startMs,
+            endMs: max(last.endMs, localEndMs),
+            globalStartMs: last.globalStartMs,
+            speakers: last.speakers
+          )
+        } else {
+          result.append(SpeakerSegment(
+            part: partIndex,
+            startMs: localStartMs,
+            endMs: localEndMs,
+            globalStartMs: globalStartMs,
+            speakers: turn.speakers
+          ))
+        }
+      }
+    }
+    return result
+  }
+
+  private func withConcatenatedPCM<T>(
+    _ clips: [RecordingClip],
+    _ body: (UnsafePointer<Float>, Int, [(samples: Range<Int>, offsetMs: Int64)]) throws -> T
+  ) throws -> T {
     let files = FileManager.default
     let scratch = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     guard files.createFile(atPath: scratch.path, contents: nil) else { throw Failure.unavailable }
@@ -186,55 +306,60 @@ final class SenseVoiceRecognizer {
     guard let mapped, mapped != MAP_FAILED else { throw Failure.unavailable }
     defer { munmap(mapped, byteCount) }
     let audio = mapped.assumingMemoryBound(to: Float.self)
+    return try body(audio, count, ranges)
+  }
 
-    // Diarization and decoding run sequentially so a large ASR model need not stay resident.
-    if let recognizer { SherpaOnnxDestroyOfflineRecognizer(recognizer) }
-    recognizer = nil
-    loadedModel = nil
-    let turns = try speakerTurns(audio, count: count)
-    var transcript: [[String: Any]] = []
-    var firstClip = 0
-    for turn in turns {
-      while firstClip < ranges.count, ranges[firstClip].samples.upperBound <= turn.range.lowerBound {
-        firstClip += 1
-      }
-      var groupStart: Int?
-      var groupEnd = 0
-      var groupOriginClip: (samples: Range<Int>, offsetMs: Int64)?
-      var previousClipUpper: Int?
-
-      func flushGroup() throws {
-        guard let start = groupStart, let origin = groupOriginClip, groupEnd > start else { return }
-        let input = UnsafeBufferPointer(start: audio + start, count: groupEnd - start)
-        let text = try decode(input, model: model).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty {
-          transcript.append([
-            "start": origin.offsetMs + Int64((start - origin.samples.lowerBound) / 16),
-            "speakers": turn.speakers,
-            "text": text
-          ])
+  private func transcribeSpeakers(_ clips: [RecordingClip], model: Model) throws -> [[String: Any]] {
+    try withConcatenatedPCM(clips) { audio, count, ranges in
+      // Diarization and decoding run sequentially so a large ASR model need not stay resident.
+      if let recognizer { SherpaOnnxDestroyOfflineRecognizer(recognizer) }
+      recognizer = nil
+      loadedModel = nil
+      let turns = try speakerTurns(audio, count: count)
+      var transcript: [[String: Any]] = []
+      var firstClip = 0
+      for turn in turns {
+        while firstClip < ranges.count, ranges[firstClip].samples.upperBound <= turn.range.lowerBound {
+          firstClip += 1
         }
-        groupStart = nil
-        groupOriginClip = nil
-      }
+        var groupStart: Int?
+        var groupEnd = 0
+        var groupOriginClip: (samples: Range<Int>, offsetMs: Int64)?
+        var previousClipUpper: Int?
 
-      for clip in ranges[firstClip...] {
-        if clip.samples.lowerBound >= turn.range.upperBound { break }
-        let start = max(clip.samples.lowerBound, turn.range.lowerBound)
-        let end = min(clip.samples.upperBound, turn.range.upperBound)
-        if let prevUpper = previousClipUpper, prevUpper == clip.samples.lowerBound, groupStart != nil {
-          groupEnd = max(groupEnd, end)
-        } else {
-          try flushGroup()
-          groupStart = start
-          groupEnd = end
-          groupOriginClip = clip
+        func flushGroup() throws {
+          guard let start = groupStart, let origin = groupOriginClip, groupEnd > start else { return }
+          let input = UnsafeBufferPointer(start: audio + start, count: groupEnd - start)
+          let text = try decode(input, model: model).trimmingCharacters(in: .whitespacesAndNewlines)
+          if !text.isEmpty {
+            transcript.append([
+              "start": origin.offsetMs + Int64((start - origin.samples.lowerBound) / 16),
+              "speakers": turn.speakers,
+              "text": text
+            ])
+          }
+          groupStart = nil
+          groupOriginClip = nil
         }
-        previousClipUpper = clip.samples.upperBound
+
+        for clip in ranges[firstClip...] {
+          if clip.samples.lowerBound >= turn.range.upperBound { break }
+          let start = max(clip.samples.lowerBound, turn.range.lowerBound)
+          let end = min(clip.samples.upperBound, turn.range.upperBound)
+          if let prevUpper = previousClipUpper, prevUpper == clip.samples.lowerBound, groupStart != nil {
+            groupEnd = max(groupEnd, end)
+          } else {
+            try flushGroup()
+            groupStart = start
+            groupEnd = end
+            groupOriginClip = clip
+          }
+          previousClipUpper = clip.samples.upperBound
+        }
+        try flushGroup()
       }
-      try flushGroup()
+      return transcript
     }
-    return transcript
   }
 
   private func speakerTurns(_ audio: UnsafePointer<Float>, count: Int)

@@ -6,7 +6,6 @@ import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/ui/ios_style.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
-import 'package:mulit_ai_flutter/voice/voice_client.dart';
 import 'package:mulit_ai_flutter/voice/voice_settings_screen.dart';
 
 String recordingVersionLabel(RecordingTextVersion version) =>
@@ -16,6 +15,18 @@ String recordingVersionLabel(RecordingTextVersion version) =>
       RecordingTextVersion.corrected => 'i18n.quick_version_corrected',
       RecordingTextVersion.cloud => 'i18n.quick_version_cloud',
     });
+
+Color quickSpeakerColor(int speakerId) {
+  const palette = [
+    CupertinoColors.systemBlue,
+    CupertinoColors.systemGreen,
+    CupertinoColors.systemOrange,
+    CupertinoColors.systemPurple,
+    CupertinoColors.systemTeal,
+    CupertinoColors.systemPink,
+  ];
+  return palette[(speakerId - 1).abs() % palette.length];
+}
 
 class QuickRecordingTranscriptScreen extends StatefulWidget {
   const QuickRecordingTranscriptScreen({
@@ -38,94 +49,113 @@ class _QuickRecordingTranscriptScreenState
     extends State<QuickRecordingTranscriptScreen> {
   late RecordingTextVersion _version = widget.initialVersion;
 
-  RecordingSpeakerModel? _speakerModel;
-  List<RecordingSpeakerTurn>? _speakerTurns;
-  bool _loadingSpeakers = false;
-  int _speakerGeneration = 0;
-
-  Future<void> _chooseSpeakerModel() async {
-    final selected = await showAppModalPopup<RecordingSpeakerModel>(
-      context: context,
-      builder: (context) => CupertinoActionSheet(
-        title: Text(T('i18n.quick_speaker_transcript')),
-        message: Text(T('i18n.quick_speaker_transcript_hint')),
-        actions: [
-          for (final model in RecordingSpeakerModel.values)
-            CupertinoActionSheetAction(
-              onPressed: () => Navigator.pop(context, model),
-              child: Text(T(model.label)),
-            ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(context),
-          child: Text(T('i18n.cancel')),
-        ),
-      ),
-    );
-    if (selected == null || !mounted) return;
-    if (!await widget.library.hasCachedSpeakerTranscript(widget.id, selected)) {
-      final statuses = await SystemVoice.offlineModelStatuses();
-      if (!mounted) return;
-      final missing = <String>[
-        if (statuses[OfflineModelPack.speakers]?.installed != true)
-          T('i18n.offline_model_speakers_title'),
-        if (selected == RecordingSpeakerModel.senseVoice &&
-            statuses[OfflineModelPack.senseVoice]?.installed != true)
-          T('i18n.offline_model_sensevoice_title'),
-        if (selected == RecordingSpeakerModel.qwen &&
-            statuses[OfflineModelPack.qwen]?.installed != true)
-          T('i18n.offline_model_qwen_title'),
-      ];
-      if (missing.isNotEmpty) {
-        await promptOfflineModelVoiceSettings(context, missing);
-        return;
-      }
+  Future<void> _identifySpeakers(String id) async {
+    final statuses = await SystemVoice.offlineModelStatuses();
+    if (!mounted) return;
+    final missing = <String>[
+      if (statuses[OfflineModelPack.speakers]?.installed != true)
+        T('i18n.offline_model_speakers_title'),
+      if (statuses[OfflineModelPack.senseVoice]?.installed != true)
+        T('i18n.offline_model_sensevoice_title'),
+    ];
+    if (missing.isNotEmpty) {
+      await promptOfflineModelVoiceSettings(context, missing);
+      if (mounted) widget.library.refreshSpeakerAvailability();
+      return;
     }
-    final generation = ++_speakerGeneration;
-    setState(() => _loadingSpeakers = true);
-    try {
-      final result = await widget.library.speakerTranscript(
-        widget.id,
-        selected,
-      );
-      if (!mounted || generation != _speakerGeneration) return;
-      if (result == null) {
-        showIosNotice(context, 'i18n.quick_speaker_audio_needed');
-        return;
-      }
-      setState(() {
-        _speakerModel = selected;
-        _speakerTurns = result;
-      });
-    } on VoiceException catch (error) {
-      if (mounted && generation == _speakerGeneration) {
-        showIosNotice(context, error.message);
-      }
-    } catch (_) {
-      if (mounted && generation == _speakerGeneration) {
-        showIosNotice(context, 'i18n.quick_speaker_transcript_failed');
-      }
-    } finally {
-      if (mounted && generation == _speakerGeneration) {
-        setState(() => _loadingSpeakers = false);
-      }
-    }
+    widget.library.identifySpeakersNow(id);
   }
 
   String _speakerText(RecordingSpeakerTurn turn) {
     final elapsed = Duration(milliseconds: turn.startMs);
     final minutes = elapsed.inMinutes.toString().padLeft(2, '0');
     final seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
-    final speakers = turn.speakers
-        .map((id) => F('i18n.quick_speaker_number', [id]))
-        .join(' / ');
-    return '$minutes:$seconds  $speakers\n${turn.text}';
+    return '$minutes:$seconds  ${formatSpeakerLabel(turn.speakers)}\n${turn.text}';
+  }
+
+  TextSpan _buildRichTranscript(
+    BuildContext context,
+    List<RecordingSpeakerTurn> turns,
+  ) {
+    final children = <InlineSpan>[];
+    for (var i = 0; i < turns.length; i++) {
+      final turn = turns[i];
+      if (i > 0) children.add(const TextSpan(text: '\n\n'));
+      final elapsed = Duration(milliseconds: turn.startMs);
+      final minutes = elapsed.inMinutes.toString().padLeft(2, '0');
+      final seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
+      final color = CupertinoDynamicColor.resolve(
+        quickSpeakerColor(turn.speakers.first),
+        context,
+      );
+      children.add(
+        TextSpan(
+          text: '$minutes:$seconds  ${formatSpeakerLabel(turn.speakers)}\n',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: color,
+            height: 1.5,
+          ),
+        ),
+      );
+      children.add(
+        TextSpan(
+          text: turn.text,
+          style: TextStyle(
+            fontSize: 15,
+            color: IosColors.label,
+            height: 1.5,
+          ),
+        ),
+      );
+    }
+    return TextSpan(children: children);
   }
 
   Future<void> _copy(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     showIosNotice(context, 'i18n.copied');
+  }
+
+  Widget? _speakerStatusRow(QuickRecording? recording) {
+    if (!supportsSenseVoice ||
+        recording == null ||
+        !recording.canTranscribeSpeakers) {
+      return null;
+    }
+    final diarizing = widget.library.diarizingId == recording.id;
+    final transcribingSpeakers =
+        widget.library.speakerTranscribing?.$1 == recording.id;
+    final speakerRetry = widget.library.needsSpeakerRetry(recording.id);
+    if (diarizing || transcribingSpeakers) {
+      return IosRow(
+        chevron: false,
+        leading: const CupertinoActivityIndicator(),
+        title: diarizing
+            ? T('i18n.quick_speakers_analyzing')
+            : F('i18n.quick_speakers_progress', [
+                recording.speakerLocalDoneCount,
+                recording.speakerPartTotal,
+              ]),
+      );
+    }
+    if (speakerRetry) {
+      return IosRow(
+        title: T('i18n.quick_speakers_retry'),
+        leading: const Icon(CupertinoIcons.person_2),
+        onTap: () => widget.library.retrySpeakers(recording.id),
+      );
+    }
+    if (!recording.hasSpeakerSegments) {
+      return IosRow(
+        title: T('i18n.quick_speakers_identify'),
+        leading: const Icon(CupertinoIcons.person_2),
+        onTap: () => _identifySpeakers(recording.id),
+      );
+    }
+    return null;
   }
 
   @override
@@ -144,17 +174,27 @@ class _QuickRecordingTranscriptScreenState
       final currentVersion = segmentedVersions.contains(_version)
           ? _version
           : RecordingTextVersion.local;
-      final transcript =
-          _speakerTurns?.map(_speakerText).join('\n\n') ??
-          parts
-              .map(
-                (part) => part
-                    .text(currentVersion, useLocalFallback: false)
-                    ?.trim(),
-              )
-              .whereType<String>()
-              .where((text) => text.isNotEmpty)
-              .join('\n\n');
+      final structuredTurns = switch (currentVersion) {
+        RecordingTextVersion.local => mergeConsecutiveSpeakerTurns([
+          for (final part in parts) ...?part.localSpeakers,
+        ]),
+        RecordingTextVersion.qwen => mergeConsecutiveSpeakerTurns([
+          for (final part in parts) ...?part.qwenSpeakers,
+        ]),
+        _ => const <RecordingSpeakerTurn>[],
+      };
+      final transcript = structuredTurns.isNotEmpty
+          ? structuredTurns.map(_speakerText).join('\n\n')
+          : parts
+                .map(
+                  (part) => part
+                      .text(currentVersion, useLocalFallback: false)
+                      ?.trim(),
+                )
+                .whereType<String>()
+                .where((text) => text.isNotEmpty)
+                .join('\n\n');
+      final statusRow = _speakerStatusRow(recording);
       return Scaffold(
         backgroundColor: IosColors.background,
         appBar: iosAppBar(
@@ -178,26 +218,19 @@ class _QuickRecordingTranscriptScreenState
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                 child: CupertinoSlidingSegmentedControl<RecordingTextVersion>(
-                  groupValue: _speakerTurns == null ? currentVersion : null,
+                  groupValue: currentVersion,
                   children: {
                     for (final version in segmentedVersions)
                       version: Text(recordingVersionLabel(version)),
                   },
                   onValueChanged: (version) {
                     if (version != null) {
-                      setState(() {
-                        _speakerGeneration++;
-                        _loadingSpeakers = false;
-                        _speakerModel = null;
-                        _speakerTurns = null;
-                        _version = version;
-                      });
+                      setState(() => _version = version);
                     }
                   },
                 ),
               ),
-              if (supportsSenseVoice &&
-                  recording?.phase == QuickRecordingPhase.finished)
+              if (statusRow != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                   child: DecoratedBox(
@@ -205,36 +238,23 @@ class _QuickRecordingTranscriptScreenState
                       color: IosColors.surface,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: IosRow(
-                      title: 'i18n.quick_speaker_transcript',
-                      subtitle: _loadingSpeakers
-                          ? T('i18n.quick_speaker_transcript_running')
-                          : _speakerModel == null
-                          ? null
-                          : T(_speakerModel!.label),
-                      leading: const Icon(CupertinoIcons.person_2),
-                      onTap: _loadingSpeakers ? null : _chooseSpeakerModel,
-                      trailing: _loadingSpeakers
-                          ? const CupertinoActivityIndicator()
-                          : null,
-                    ),
+                    child: statusRow,
                   ),
                 ),
               Expanded(
                 child: transcript.isEmpty
-                    ? Center(
-                        child: Text(
-                          T(
-                            _speakerTurns == null
-                                ? 'i18n.quick_full_text_empty'
-                                : 'i18n.quick_speaker_no_speech',
-                          ),
-                        ),
-                      )
+                    ? Center(child: Text(T('i18n.quick_full_text_empty')))
                     : ListView(
-                        key: ValueKey(_speakerModel ?? _version),
+                        key: ValueKey((currentVersion, structuredTurns.length)),
                         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                        children: [SelectableText(transcript)],
+                        children: [
+                          if (structuredTurns.isNotEmpty)
+                            SelectableText.rich(
+                              _buildRichTranscript(context, structuredTurns),
+                            )
+                          else
+                            SelectableText(transcript),
+                        ],
                       ),
               ),
             ],

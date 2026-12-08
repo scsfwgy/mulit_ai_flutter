@@ -21,6 +21,7 @@ class RecordingSettings {
 
   final ChatStore store;
   static const cloudKey = 'quick_recording_cloud_voice';
+  static const autoSpeakersKey = 'quick_recording_auto_speakers';
   static const _visibleVersionsKey = 'quick_recording_visible_versions';
   static String modelKey(RecordingTask task) =>
       'quick_recording_model_${task.name}';
@@ -84,6 +85,12 @@ class RecordingSettings {
       ? store.deleteSetting(cloudKey)
       : store.saveSetting(cloudKey, choice.id);
 
+  Future<bool> autoIdentifySpeakers() async =>
+      (await store.setting(autoSpeakersKey)) != '0';
+
+  Future<void> saveAutoIdentifySpeakers(bool enabled) =>
+      store.saveSetting(autoSpeakersKey, enabled ? '1' : '0');
+
   Future<Set<RecordingTextVersion>> visibleTranscriptVersions() async {
     final defaults = supportsSenseVoice
         ? RecordingTextVersion.values.toSet()
@@ -125,6 +132,7 @@ class _QuickRecordingSettingsScreenState
       widget.settings ?? RecordingSettings(ChatStore.instance);
   final _labels = <RecordingTask, String>{};
   String? _cloud;
+  bool _autoSpeakers = true;
 
   @override
   void initState() {
@@ -146,10 +154,12 @@ class _QuickRecordingSettingsScreenState
       };
     }
     final cloud = await _settings.cloudVoice();
+    final autoSpeakers = await _settings.autoIdentifySpeakers();
     if (mounted) {
       setState(() {
         _labels.addAll(labels);
         _cloud = cloud == null ? null : recordingCloudVoiceLabel(cloud);
+        _autoSpeakers = autoSpeakers;
       });
     }
   }
@@ -278,6 +288,24 @@ class _QuickRecordingSettingsScreenState
               ),
             ],
           ),
+          if (supportsSenseVoice)
+            IosSection(
+              footer: T('i18n.quick_auto_speakers_hint'),
+              children: [
+                IosRow(
+                  title: T('i18n.quick_auto_speakers'),
+                  chevron: false,
+                  trailing: CupertinoSwitch(
+                    value: _autoSpeakers,
+                    activeTrackColor: IosColors.blue,
+                    onChanged: (value) async {
+                      setState(() => _autoSpeakers = value);
+                      await _settings.saveAutoIdentifySpeakers(value);
+                    },
+                  ),
+                ),
+              ],
+            ),
         ],
       ),
     ),

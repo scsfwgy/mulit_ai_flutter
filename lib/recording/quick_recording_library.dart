@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'package:mulit_ai_flutter/core/app_platform.dart';
+import 'package:mulit_ai_flutter/i18n/strings.dart';
+import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
 
 enum RecordingSpeakerModel {
@@ -24,6 +27,12 @@ class RecordingSpeakerTurn {
   final int startMs;
   final List<int> speakers;
   final String text;
+
+  Map<String, Object?> toJson() => {
+    'start': startMs,
+    'speakers': speakers,
+    'text': text,
+  };
 
   static List<RecordingSpeakerTurn>? read(Object? value) {
     if (value is! List) return null;
@@ -47,6 +56,96 @@ class RecordingSpeakerTurn {
     return turns;
   }
 }
+
+class RecordingSpeakerSegment {
+  const RecordingSpeakerSegment({
+    required this.part,
+    required this.startMs,
+    required this.endMs,
+    required this.globalStartMs,
+    required this.speakers,
+  });
+
+  final int part;
+  final int startMs;
+  final int endMs;
+  final int globalStartMs;
+  final List<int> speakers;
+
+  Map<String, Object?> toJson() => {
+    'part': part,
+    'start': startMs,
+    'end': endMs,
+    'globalStart': globalStartMs,
+    'speakers': speakers,
+  };
+
+  static List<RecordingSpeakerSegment>? readList(Object? value) {
+    if (value is! List) return null;
+    final segments = <RecordingSpeakerSegment>[];
+    for (final item in value) {
+      if (item
+          case {
+            'part': final int part,
+            'start': final int start,
+            'end': final int end,
+            'globalStart': final int globalStart,
+            'speakers': final List<Object?> speakers,
+          }
+          when part >= 0 &&
+              start >= 0 &&
+              end > start &&
+              globalStart >= 0 &&
+              speakers.isNotEmpty &&
+              speakers.every((id) => id is int && id > 0)) {
+        segments.add(
+          RecordingSpeakerSegment(
+            part: part,
+            startMs: start,
+            endMs: end,
+            globalStartMs: globalStart,
+            speakers: speakers.cast<int>(),
+          ),
+        );
+      } else {
+        return null;
+      }
+    }
+    return segments;
+  }
+}
+
+String formatSpeakerLabel(List<int> speakers) =>
+    speakers.map((id) => F('i18n.quick_speaker_number', [id])).join(' / ');
+
+List<RecordingSpeakerTurn> mergeConsecutiveSpeakerTurns(
+  List<RecordingSpeakerTurn> turns,
+) {
+  final merged = <RecordingSpeakerTurn>[];
+  for (final turn in turns) {
+    final text = turn.text.trim();
+    if (text.isEmpty) continue;
+    if (merged.isNotEmpty && listEquals(merged.last.speakers, turn.speakers)) {
+      final previous = merged.last;
+      merged[merged.length - 1] = RecordingSpeakerTurn(
+        previous.startMs,
+        previous.speakers,
+        '${previous.text}\n$text',
+      );
+    } else {
+      merged.add(RecordingSpeakerTurn(turn.startMs, turn.speakers, text));
+    }
+  }
+  return merged;
+}
+
+String formatSpeakerTurnsText(List<RecordingSpeakerTurn> turns) => [
+  for (final turn in mergeConsecutiveSpeakerTurns(turns))
+    F('i18n.quick_speaker_line', [
+      formatSpeakerLabel(turn.speakers),
+      turn.text,
+    ]),
+].join('\n');
 
 enum QuickRecordingPhase { recording, paused, interrupted, finished }
 
@@ -73,6 +172,8 @@ class QuickRecordingPart {
     this.cloud,
     this.cloudFailed = false,
     this.activity,
+    this.localSpeakers,
+    this.qwenSpeakers,
   });
 
   final int index;
@@ -87,6 +188,8 @@ class QuickRecordingPart {
   final bool cloudFailed;
   final int audioBytes;
   final List<RecordingActivity>? activity;
+  final List<RecordingSpeakerTurn>? localSpeakers;
+  final List<RecordingSpeakerTurn>? qwenSpeakers;
 
   bool get hasAudio => audioBytes > 0;
   int get endMs => offsetMs + durationMs;
@@ -104,6 +207,12 @@ class QuickRecordingPart {
   static final _isolatedLetter = RegExp(r'^[A-Za-z]$');
 
   String? get correctionSource {
+    if (!isPureSilence &&
+        localSpeakers != null &&
+        localSpeakers!.isNotEmpty) {
+      final speakerText = formatSpeakerTurnsText(localSpeakers!).trim();
+      if (speakerText.isNotEmpty) return speakerText;
+    }
     final source = transcript?.trim();
     if (source == null || source.isEmpty || isPureSilence) return null;
     final text = source.replaceAll(_nonText, '');
@@ -125,26 +234,39 @@ class QuickRecordingPart {
 
   String? text(RecordingTextVersion version, {bool useLocalFallback = true}) =>
       switch (version) {
-        RecordingTextVersion.local => transcript,
-        RecordingTextVersion.qwen => qwen,
+        RecordingTextVersion.local =>
+          (localSpeakers != null && localSpeakers!.isNotEmpty)
+              ? formatSpeakerTurnsText(localSpeakers!)
+              : transcript,
+        RecordingTextVersion.qwen =>
+          (qwenSpeakers != null && qwenSpeakers!.isNotEmpty)
+              ? formatSpeakerTurnsText(qwenSpeakers!)
+              : qwen,
         RecordingTextVersion.corrected =>
-          corrected ?? (useLocalFallback ? transcript : null),
+          corrected ??
+              (useLocalFallback
+                  ? text(RecordingTextVersion.local, useLocalFallback: false)
+                  : null),
         RecordingTextVersion.cloud => cloud,
       };
 
-  String? textForSummary(RecordingTextVersion version) => switch (version) {
-    RecordingTextVersion.local => transcript,
-    RecordingTextVersion.qwen =>
-      (qwen?.isNotEmpty == true)
-          ? qwen
-          : ((corrected?.isNotEmpty == true) ? corrected : transcript),
-    RecordingTextVersion.corrected =>
-      (corrected?.isNotEmpty == true) ? corrected : transcript,
-    RecordingTextVersion.cloud =>
-      (cloud?.isNotEmpty == true)
-          ? cloud
-          : ((corrected?.isNotEmpty == true) ? corrected : transcript),
-  };
+  String? textForSummary(RecordingTextVersion version) {
+    final localText = text(RecordingTextVersion.local, useLocalFallback: false);
+    final qwenText = text(RecordingTextVersion.qwen, useLocalFallback: false);
+    return switch (version) {
+      RecordingTextVersion.local => localText,
+      RecordingTextVersion.qwen =>
+        (qwenText?.isNotEmpty == true)
+            ? qwenText
+            : ((corrected?.isNotEmpty == true) ? corrected : localText),
+      RecordingTextVersion.corrected =>
+        (corrected?.isNotEmpty == true) ? corrected : localText,
+      RecordingTextVersion.cloud =>
+        (cloud?.isNotEmpty == true)
+            ? cloud
+            : ((corrected?.isNotEmpty == true) ? corrected : localText),
+    };
+  }
 
   QuickRecordingPart withAnalysis(
     String? text,
@@ -161,6 +283,28 @@ class QuickRecordingPart {
     cloudFailed: cloudFailed,
     audioBytes: audioBytes,
     activity: spans,
+    localSpeakers: localSpeakers,
+    qwenSpeakers: qwenSpeakers,
+  );
+
+  QuickRecordingPart withSpeakerTurns({
+    List<RecordingSpeakerTurn>? localSpeakers,
+    List<RecordingSpeakerTurn>? qwenSpeakers,
+    String? qwen,
+  }) => QuickRecordingPart(
+    index: index,
+    offsetMs: offsetMs,
+    durationMs: durationMs,
+    path: path,
+    transcript: transcript,
+    qwen: qwen ?? this.qwen,
+    corrected: corrected,
+    cloud: cloud,
+    cloudFailed: cloudFailed,
+    audioBytes: audioBytes,
+    activity: activity,
+    localSpeakers: localSpeakers ?? this.localSpeakers,
+    qwenSpeakers: qwenSpeakers ?? this.qwenSpeakers,
   );
 }
 
@@ -172,6 +316,7 @@ class QuickRecording {
     required this.expectedCount,
     required this.parts,
     this.summary,
+    this.speakerSegments,
   });
 
   final String id;
@@ -180,12 +325,19 @@ class QuickRecording {
   final int expectedCount;
   final List<QuickRecordingPart> parts;
   final QuickRecordingSummary? summary;
+  final List<RecordingSpeakerSegment>? speakerSegments;
 
   int get durationMs => parts.fold(0, (total, part) => total + part.durationMs);
   int get timelineMs => parts.isEmpty ? 0 : parts.last.endMs;
   int get audioBytes => parts.fold(0, (total, part) => total + part.audioBytes);
   bool get hasAudio => audioBytes > 0;
-  bool get hasQwen => parts.any((part) => part.qwen?.isNotEmpty == true);
+  bool get hasSpeakerSegments => speakerSegments != null;
+  bool get hasLocalSpeakers =>
+      parts.any((part) => part.localSpeakers?.isNotEmpty == true);
+  bool get hasQwenSpeakers =>
+      parts.any((part) => part.qwenSpeakers?.isNotEmpty == true);
+  bool get hasQwen =>
+      hasQwenSpeakers || parts.any((part) => part.qwen?.isNotEmpty == true);
   bool get hasCorrected =>
       parts.any((part) => part.corrected?.isNotEmpty == true);
   bool get hasCloud => parts.any((part) => part.cloud?.isNotEmpty == true);
@@ -201,6 +353,58 @@ class QuickRecording {
       parts.isNotEmpty &&
       missingIndices.isEmpty &&
       parts.every((part) => part.hasAudio);
+
+  List<RecordingSpeakerSegment> speakerSegmentsForPart(int index) {
+    final segments = speakerSegments;
+    if (segments == null) return const [];
+    return [
+      for (final segment in segments)
+        if (segment.part == index) segment,
+    ];
+  }
+
+  int get speakerPartTotal =>
+      parts.where((part) => speakerSegmentsForPart(part.index).isNotEmpty).length;
+
+  int get speakerLocalDoneCount => parts
+      .where(
+        (part) =>
+            speakerSegmentsForPart(part.index).isNotEmpty &&
+            part.localSpeakers != null,
+      )
+      .length;
+
+  int get speakerCount {
+    final ids = <int>{};
+    if (speakerSegments != null) {
+      for (final segment in speakerSegments!) {
+        ids.addAll(segment.speakers);
+      }
+    }
+    if (ids.isEmpty) {
+      for (final part in parts) {
+        for (final turn in part.localSpeakers ?? const <RecordingSpeakerTurn>[]) {
+          ids.addAll(turn.speakers);
+        }
+        for (final turn in part.qwenSpeakers ?? const <RecordingSpeakerTurn>[]) {
+          ids.addAll(turn.speakers);
+        }
+      }
+    }
+    return ids.length;
+  }
+
+  bool get needsSpeakerLocalWork =>
+      canTranscribeSpeakers &&
+      untranscribedCount == 0 &&
+      (!hasSpeakerSegments ||
+          parts.any(
+            (part) =>
+                part.hasAudio &&
+                speakerSegmentsForPart(part.index).isNotEmpty &&
+                part.localSpeakers == null,
+          ));
+
   List<int> get missingIndices {
     final present = parts.map((part) => part.index).toSet();
     return [
@@ -219,9 +423,45 @@ class QuickRecording {
     phase: phase,
     expectedCount: expectedCount,
     summary: summary,
+    speakerSegments: speakerSegments,
     parts: [
       for (final part in parts)
         part.index == index ? part.withAnalysis(text, spans) : part,
+    ],
+  );
+
+  QuickRecording withSpeakerSegments(List<RecordingSpeakerSegment> segments) =>
+      QuickRecording(
+        id: id,
+        createdAt: createdAt,
+        phase: phase,
+        expectedCount: expectedCount,
+        summary: summary,
+        speakerSegments: segments,
+        parts: parts,
+      );
+
+  QuickRecording withPartSpeakerTurns(
+    int index, {
+    List<RecordingSpeakerTurn>? localSpeakers,
+    List<RecordingSpeakerTurn>? qwenSpeakers,
+    String? qwen,
+  }) => QuickRecording(
+    id: id,
+    createdAt: createdAt,
+    phase: phase,
+    expectedCount: expectedCount,
+    summary: summary,
+    speakerSegments: speakerSegments,
+    parts: [
+      for (final part in parts)
+        part.index == index
+            ? part.withSpeakerTurns(
+                localSpeakers: localSpeakers,
+                qwenSpeakers: qwenSpeakers,
+                qwen: qwen,
+              )
+            : part,
     ],
   );
 }
@@ -292,13 +532,46 @@ class QuickRecordingLibrary extends ChangeNotifier {
   bool _opened = false;
   bool _refreshing = false;
   bool _needsRefresh = false;
+  bool _autoSpeakers = true;
+  bool? _speakerModelsReady;
+  bool _checkingSpeakerModels = false;
   (String, int)? transcribing;
+  String? diarizingId;
+  (String, int)? speakerTranscribing;
   final _failed = <(String, int)>{};
+  final _speakerFailed = <String>{};
+  final _manualSpeakerIds = <String>{};
 
   QuickRecording? byId(String id) =>
       recordings.where((recording) => recording.id == id).firstOrNull;
 
   bool needsRetry(String id) => _failed.any((part) => part.$1 == id);
+  bool needsSpeakerRetry(String id) => _speakerFailed.contains(id);
+
+  void setAutoSpeakers(bool enabled) {
+    if (_autoSpeakers == enabled) return;
+    _autoSpeakers = enabled;
+    if (enabled) _transcribeNext();
+  }
+
+  void refreshSpeakerAvailability() {
+    _speakerModelsReady = null;
+    _transcribeNext();
+  }
+
+  void retrySpeakers(String id) {
+    _speakerFailed.remove(id);
+    _speakerModelsReady = null;
+    _manualSpeakerIds.add(id);
+    _transcribeNext();
+  }
+
+  void identifySpeakersNow(String id) {
+    _speakerFailed.remove(id);
+    _speakerModelsReady = true;
+    _manualSpeakerIds.add(id);
+    _transcribeNext();
+  }
 
   void open() {
     _opened = true;
@@ -310,7 +583,10 @@ class QuickRecordingLibrary extends ChangeNotifier {
 
   void setForeground(bool value) {
     _foreground = value;
-    if (value) unawaited(refresh());
+    if (value) {
+      _speakerModelsReady = null;
+      unawaited(refresh());
+    }
   }
 
   Future<Directory> _resolveRoot() async => _root ??= Directory(
@@ -390,6 +666,12 @@ class QuickRecordingLibrary extends ChangeNotifier {
         final activity = await _readJson(
           File(p.join(folder.path, 'activity-$index.json')),
         );
+        final localSpeakersJson = await _readJson(
+          File(p.join(folder.path, 'local-speakers-$index.json')),
+        );
+        final qwenSpeakersJson = await _readJson(
+          File(p.join(folder.path, 'qwen-speakers-$index.json')),
+        );
         createdAt ??= creation;
         parts.add(
           QuickRecordingPart(
@@ -413,6 +695,12 @@ class QuickRecordingLibrary extends ChangeNotifier {
                 .exists(),
             audioBytes: bytes,
             activity: _spans(activity?['spans']),
+            localSpeakers: RecordingSpeakerTurn.read(
+              localSpeakersJson?['turns'],
+            ),
+            qwenSpeakers: RecordingSpeakerTurn.read(
+              qwenSpeakersJson?['turns'],
+            ),
           ),
         );
       }
@@ -423,6 +711,9 @@ class QuickRecordingLibrary extends ChangeNotifier {
     parts.sort((a, b) => a.index.compareTo(b.index));
     final expected = state?['partCount'];
     final minimum = parts.isEmpty ? 0 : parts.last.index + 1;
+    final segmentsJson = await _readJson(
+      File(p.join(folder.path, 'speaker-segments.json')),
+    );
     return QuickRecording(
       id: id,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdAt),
@@ -431,6 +722,9 @@ class QuickRecordingLibrary extends ChangeNotifier {
       parts: parts,
       summary: QuickRecordingSummary.fromJson(
         await _readJson(File(p.join(folder.path, 'summary.json'))),
+      ),
+      speakerSegments: RecordingSpeakerSegment.readList(
+        segmentsJson?['segments'],
       ),
     );
   }
@@ -473,6 +767,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
         !_foreground ||
         _refreshing ||
         transcribing != null ||
+        diarizingId != null ||
+        speakerTranscribing != null ||
         loadFailed) {
       return;
     }
@@ -487,6 +783,123 @@ class QuickRecordingLibrary extends ChangeNotifier {
           unawaited(_transcribe(key, needsText: part.transcript == null));
           return;
         }
+      }
+    }
+    if (!supportsSenseVoice) return;
+    _manualSpeakerIds.removeWhere(
+      (id) => byId(id)?.needsSpeakerLocalWork != true,
+    );
+    for (final recording in recordings) {
+      if (!recording.needsSpeakerLocalWork ||
+          _speakerFailed.contains(recording.id)) {
+        continue;
+      }
+      final manual = _manualSpeakerIds.contains(recording.id);
+      if (!_autoSpeakers && !manual) continue;
+      if (_speakerModelsReady == false && !manual) return;
+      if (_speakerModelsReady != true) {
+        if (!_checkingSpeakerModels) {
+          unawaited(_checkSpeakerModels());
+        }
+        return;
+      }
+      if (!recording.hasSpeakerSegments) {
+        diarizingId = recording.id;
+        notifyListeners();
+        unawaited(_runDiarize(recording.id));
+        return;
+      }
+      for (final part in recording.parts) {
+        final segments = recording.speakerSegmentsForPart(part.index);
+        if (part.hasAudio &&
+            segments.isNotEmpty &&
+            part.localSpeakers == null) {
+          speakerTranscribing = (recording.id, part.index);
+          notifyListeners();
+          unawaited(_runSpeakerLocalPart(recording.id, part.index, segments));
+          return;
+        }
+      }
+    }
+  }
+
+  Future<void> _checkSpeakerModels() async {
+    _checkingSpeakerModels = true;
+    try {
+      final statuses = await SystemVoice.offlineModelStatuses();
+      _speakerModelsReady =
+          statuses[OfflineModelPack.speakers]?.installed == true &&
+          statuses[OfflineModelPack.senseVoice]?.installed == true;
+    } catch (_) {
+      _speakerModelsReady = false;
+    } finally {
+      _checkingSpeakerModels = false;
+    }
+    if (_speakerModelsReady != true) {
+      _manualSpeakerIds.clear();
+    }
+    if (!_disposed) {
+      notifyListeners();
+      _transcribeNext();
+    }
+  }
+
+  Future<void> _runDiarize(String id) async {
+    try {
+      final segments = await ensureSpeakerSegments(id);
+      if (segments == null) {
+        _manualSpeakerIds.remove(id);
+      }
+    } on Exception {
+      _speakerFailed.add(id);
+      _manualSpeakerIds.remove(id);
+    } finally {
+      diarizingId = null;
+      if (!_disposed) {
+        notifyListeners();
+        _transcribeNext();
+      }
+    }
+  }
+
+  Future<void> _runSpeakerLocalPart(
+    String id,
+    int index,
+    List<RecordingSpeakerSegment> segments,
+  ) async {
+    try {
+      final turns = await transcribeClipSegments(
+        id,
+        index,
+        segments: segments,
+        model: senseVoiceId,
+      );
+      if (turns == null) {
+        _speakerFailed.add(id);
+        _manualSpeakerIds.remove(id);
+        return;
+      }
+      final saved = await _save(
+        id,
+        'local-speakers-$index.json',
+        jsonEncode({'turns': [for (final turn in turns) turn.toJson()]}),
+      );
+      if (!saved) return;
+      recordings = [
+        for (final recording in recordings)
+          recording.id == id
+              ? recording.withPartSpeakerTurns(index, localSpeakers: turns)
+              : recording,
+      ];
+      if (_refreshing) _needsRefresh = true;
+    } on Exception {
+      _speakerFailed.add(id);
+      _manualSpeakerIds.remove(id);
+    } finally {
+      speakerTranscribing = null;
+      if (!_disposed) {
+        notifyListeners();
+        _transcribeNext();
       }
     }
   }
@@ -539,6 +952,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
   Future<void> delete(String id) async {
     await channel.invokeMethod<void>('delete', {'id': id});
     _failed.removeWhere((part) => part.$1 == id);
+    _speakerFailed.remove(id);
+    _manualSpeakerIds.remove(id);
     await refresh();
   }
 
@@ -599,8 +1014,87 @@ class QuickRecordingLibrary extends ChangeNotifier {
     if (await _save(id, 'cloud-failure-$index', '')) await refresh();
   }
 
+  final _diarizeJobs = <String, Future<List<RecordingSpeakerSegment>?>>{};
   final _speakerJobs =
       <(String, RecordingSpeakerModel), Future<List<RecordingSpeakerTurn>?>>{};
+
+  Future<List<RecordingSpeakerSegment>?> ensureSpeakerSegments(String id) =>
+      _diarizeJobs.putIfAbsent(id, () async {
+        try {
+          if (!_idPattern.hasMatch(id)) return null;
+          final existing = byId(id);
+          if (existing?.speakerSegments case final saved?) return saved;
+          if (existing?.canTranscribeSpeakers != true) return null;
+          final result = await channel.invokeListMethod<Object?>(
+            'diarizeSpeakers',
+            {'id': id},
+          );
+          final segments = RecordingSpeakerSegment.readList(result);
+          if (segments == null) {
+            throw const FormatException('Invalid speaker segments');
+          }
+          final saved = await _save(
+            id,
+            'speaker-segments.json',
+            jsonEncode({'version': 1, 'segments': result}),
+          );
+          if (!saved) return null;
+          recordings = [
+            for (final recording in recordings)
+              recording.id == id
+                  ? recording.withSpeakerSegments(segments)
+                  : recording,
+          ];
+          if (_refreshing) _needsRefresh = true;
+          if (!_disposed) notifyListeners();
+          return segments;
+        } finally {
+          _diarizeJobs.remove(id);
+        }
+      });
+
+  Future<List<RecordingSpeakerTurn>?> transcribeClipSegments(
+    String id,
+    int index, {
+    required List<RecordingSpeakerSegment> segments,
+    required String model,
+  }) async {
+    if (!_idPattern.hasMatch(id) || segments.isEmpty) return const [];
+    final result = await channel.invokeListMethod<Object?>(
+      'transcribeSegments',
+      {
+        'id': id,
+        'index': index,
+        'model': model,
+        'segments': [for (final segment in segments) segment.toJson()],
+      },
+    );
+    final turns = RecordingSpeakerTurn.read(result);
+    if (turns == null) throw const FormatException('Invalid speaker turns');
+    return turns;
+  }
+
+  Future<void> saveSpeakerTurns(
+    String id,
+    RecordingTextVersion version,
+    int index,
+    List<RecordingSpeakerTurn> turns,
+  ) async {
+    final name = version == RecordingTextVersion.qwen
+        ? 'qwen-speakers-$index.json'
+        : 'local-speakers-$index.json';
+    final saved = await _save(
+      id,
+      name,
+      jsonEncode({'turns': [for (final turn in turns) turn.toJson()]}),
+    );
+    if (!saved) return;
+    if (version == RecordingTextVersion.qwen) {
+      final text = turns.isEmpty ? '' : formatSpeakerTurnsText(turns);
+      await _save(id, 'qwen-$index.txt', text);
+    }
+    await refresh();
+  }
 
   Future<bool> hasCachedSpeakerTranscript(
     String id,

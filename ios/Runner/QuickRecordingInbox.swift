@@ -79,6 +79,48 @@ final class QuickRecordingInbox {
           }
           recognizer.transcribeFile(audio, model: model) { self.reply($0, result: result) }
         }
+      case "diarizeSpeakers":
+        guard let id = args["id"] as? String, QuickRecordingWire.validID(id),
+              let clips = try? self.recordingClips(id) else {
+          result(FlutterError(code: "invalid_recording", message: nil, details: nil)); return
+        }
+        SenseVoiceRecognizer.shared.diarizeClips(clips) {
+          self.reply($0, result: result)
+        }
+      case "transcribeSegments":
+        guard let id = args["id"] as? String, QuickRecordingWire.validID(id),
+              let index = args["index"] as? Int, (0..<1_000_000).contains(index),
+              let rawModel = args["model"] as? String,
+              let model = SenseVoiceRecognizer.Model(rawValue: rawModel),
+              let rawSegments = args["segments"] as? [[String: Any]] else {
+          result(FlutterError(code: "invalid_recording", message: nil, details: nil)); return
+        }
+        let directory = self.directory(id)
+        let manifest = directory.appendingPathComponent("part-\(index).json")
+        guard let part = QuickRecordingWire.read(manifest, as: QuickRecordingPart.self),
+              part.isValid, part.id == id, part.index == index else {
+          result(FlutterError(code: "invalid_recording", message: nil, details: nil)); return
+        }
+        var parsed: [SenseVoiceRecognizer.ClipSegment] = []
+        for item in rawSegments {
+          guard let start = item["start"] as? Int,
+                let end = item["end"] as? Int,
+                let speakers = item["speakers"] as? [Int],
+                start >= 0, end > start, !speakers.isEmpty,
+                speakers.allSatisfy({ $0 > 0 }) else {
+            result(FlutterError(code: "invalid_recording", message: nil, details: nil)); return
+          }
+          let globalStart = (item["globalStart"] as? Int64)
+            ?? (item["globalStart"] as? Int).map(Int64.init)
+            ?? (max(0, part.startedAt - part.createdAt) + Int64(start))
+          parsed.append(SenseVoiceRecognizer.ClipSegment(
+            startMs: start, endMs: end, globalStartMs: globalStart, speakers: speakers
+          ))
+        }
+        let audio = directory.appendingPathComponent(part.audioName)
+        SenseVoiceRecognizer.shared.transcribeSegments(audio, segments: parsed, model: model) {
+          self.reply($0, result: result)
+        }
       case "transcribeSpeakers":
         guard let id = args["id"] as? String, QuickRecordingWire.validID(id),
               let value = args["model"] as? String,
