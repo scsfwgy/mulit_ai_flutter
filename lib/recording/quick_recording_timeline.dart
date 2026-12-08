@@ -78,6 +78,7 @@ class TimelineGapItem extends QuickTimelineItem {
 bool _canMergeAsSilence(QuickRecordingPart part) =>
     part.isPureSilence &&
     (part.transcript?.trim().isEmpty ?? true) &&
+    (part.qwen?.trim().isEmpty ?? true) &&
     (part.corrected?.trim().isEmpty ?? true) &&
     (part.cloud?.trim().isEmpty ?? true);
 

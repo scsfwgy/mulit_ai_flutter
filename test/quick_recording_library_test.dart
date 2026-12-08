@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
+import 'package:mulit_ai_flutter/voice/system_voice.dart';
 
 const _id = '7BD5B0EB-587A-4485-B4BD-87D971B0F915';
 const _start = 1796690000000;
@@ -265,6 +266,18 @@ void main() {
       });
       expect(library.recordings.single.parts.single.cloud, '今天讨论了最终方案。');
 
+      await library.saveEdition(_id, RecordingTextVersion.qwen, {
+        0: 'Qwen识别文本',
+      });
+      final withQwen = library.recordings.single;
+      expect(withQwen.hasQwen, isTrue);
+      expect(withQwen.parts.single.qwen, 'Qwen识别文本');
+      expect(
+        withQwen.parts.single.textForSummary(RecordingTextVersion.qwen),
+        'Qwen识别文本',
+      );
+      expect(await File('${folder.path}/qwen-0.txt').readAsString(), 'Qwen识别文本');
+
       await library.saveEdition(_id, RecordingTextVersion.local, {0: '原始更新'});
       expect(await File('${folder.path}/text-0.txt').readAsString(), '原始更新');
     },
@@ -379,6 +392,148 @@ void main() {
       expect(exact?.part.index, 0);
       expect(exact?.localMs, 12000);
       expect(exact?.globalMs, 12000);
+    },
+  );
+
+  test('RecordingSpeakerTurn.read validates speaker turns and rejects malformed rows', () {
+    final valid = RecordingSpeakerTurn.read([
+      {
+        'start': 0,
+        'speakers': [1, 2],
+        'text': '大家好',
+      },
+      {
+        'start': 3500,
+        'speakers': [2],
+        'text': '继续讨论',
+      },
+    ]);
+    expect(valid, hasLength(2));
+    expect(valid!.first.speakers, [1, 2]);
+    expect(valid.last.startMs, 3500);
+
+    expect(RecordingSpeakerTurn.read('not-a-list'), isNull);
+    expect(
+      RecordingSpeakerTurn.read([
+        {
+          'start': -1,
+          'speakers': [1],
+          'text': 'x',
+        },
+      ]),
+      isNull,
+    );
+    expect(
+      RecordingSpeakerTurn.read([
+        {
+          'start': 0,
+          'speakers': [0],
+          'text': 'x',
+        },
+      ]),
+      isNull,
+    );
+    expect(
+      RecordingSpeakerTurn.read([
+        {
+          'start': 0,
+          'speakers': [1],
+          'text': '   ',
+        },
+      ]),
+      isNull,
+    );
+  });
+
+  test('canTranscribeSpeakers requires finished recording with all audio intact', () async {
+    await _part(folder, 0, text: '第一段');
+    await File('${folder.path}/state.json').writeAsString(
+      jsonEncode({'createdAt': _start, 'phase': 'paused', 'partCount': 1}),
+    );
+    await library.refresh();
+    expect(library.recordings.single.canTranscribeSpeakers, isFalse);
+
+    await File('${folder.path}/state.json').writeAsString(
+      jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 2}),
+    );
+    await library.refresh();
+    expect(library.recordings.single.canTranscribeSpeakers, isFalse);
+
+    await _part(folder, 1, text: '第二段');
+    await library.refresh();
+    expect(library.recordings.single.canTranscribeSpeakers, isTrue);
+  });
+
+  test(
+    'speakerTranscript does not trigger model downloads, caches turns across audio deletion, and deduplicates concurrent runs',
+    () async {
+      await _part(folder, 0, text: '第一段');
+      await File('${folder.path}/state.json').writeAsString(
+        jsonEncode({'createdAt': _start, 'phase': 'finished', 'partCount': 1}),
+      );
+      await library.refresh();
+
+      final voiceCalls = <String>[];
+      final nativeCompleter = Completer<List<Object?>>();
+      var recordingChannelCalls = 0;
+
+      messenger.setMockMethodCallHandler(SystemVoice.channel, (call) async {
+        voiceCalls.add(call.method);
+        return null;
+      });
+      messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+        call,
+      ) async {
+        if (call.method == 'transcribeSpeakers') {
+          recordingChannelCalls++;
+          expect(call.arguments, {'id': _id, 'model': 'qwen3-asr-0.6b'});
+          return nativeCompleter.future;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemVoice.channel, null),
+      );
+
+      final first = library.speakerTranscript(_id, RecordingSpeakerModel.qwen);
+      final second = library.speakerTranscript(_id, RecordingSpeakerModel.qwen);
+      nativeCompleter.complete([
+        {
+          'start': 0,
+          'speakers': [1],
+          'text': '说话人一的内容',
+        },
+        {
+          'start': 15000,
+          'speakers': [2],
+          'text': '说话人二的内容',
+        },
+      ]);
+
+      final results = await Future.wait([first, second]);
+      expect(results[0], hasLength(2));
+      expect(results[1], hasLength(2));
+      expect(recordingChannelCalls, 1);
+      expect(voiceCalls, isEmpty);
+      expect(
+        await File('${folder.path}/speakers-qwen3-asr-0.6b.json').exists(),
+        isTrue,
+      );
+
+      // Even after audio is removed, cached speaker transcript returns without calling native channels.
+      await File('${folder.path}/audio-removed').writeAsString('');
+      await File('${folder.path}/part-0.m4a').delete();
+      await library.refresh();
+      voiceCalls.clear();
+      recordingChannelCalls = 0;
+
+      final cached = await library.speakerTranscript(
+        _id,
+        RecordingSpeakerModel.qwen,
+      );
+      expect(cached?.last.text, '说话人二的内容');
+      expect(voiceCalls, isEmpty);
+      expect(recordingChannelCalls, 0);
     },
   );
 }

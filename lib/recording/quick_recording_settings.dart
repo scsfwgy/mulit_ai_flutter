@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:mulit_ai_flutter/api/api_client.dart';
 import 'package:mulit_ai_flutter/chat/model_picker.dart';
+import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/core/storefront_policy.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
@@ -84,12 +85,20 @@ class RecordingSettings {
       : store.saveSetting(cloudKey, choice.id);
 
   Future<Set<RecordingTextVersion>> visibleTranscriptVersions() async {
+    final defaults = supportsSenseVoice
+        ? RecordingTextVersion.values.toSet()
+        : {
+            RecordingTextVersion.local,
+            RecordingTextVersion.corrected,
+            RecordingTextVersion.cloud,
+          };
     final value = await store.setting(_visibleVersionsKey);
-    final names = value?.split(',');
+    if (value == null) return defaults;
+    final names = value.split(',');
     final versions = RecordingTextVersion.values
-        .where((version) => names?.contains(version.name) ?? true)
+        .where((version) => names.contains(version.name))
         .toSet();
-    return versions.isEmpty ? RecordingTextVersion.values.toSet() : versions;
+    return versions.isEmpty ? defaults : versions;
   }
 
   Future<void> saveVisibleTranscriptVersions(

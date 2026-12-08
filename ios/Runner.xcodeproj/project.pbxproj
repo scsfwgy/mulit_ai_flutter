@@ -48,6 +48,7 @@
 		AA8800000000000000000012 /* WatchComplicationSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA8800000000000000000001 /* WatchComplicationSnapshot.swift */; };
 		AA9900000000000000000011 /* SystemVoiceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9900000000000000000001 /* SystemVoiceBridge.swift */; };
 		AA9900000000000000000012 /* SenseVoiceRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9900000000000000000002 /* SenseVoiceRecognizer.swift */; };
+		AA9900000000000000000013 /* OfflineSpeechModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9900000000000000000003 /* OfflineSpeechModels.swift */; };
 		AB7600000000000000000014 /* QuickRecordingInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7600000000000000000003 /* QuickRecordingInbox.swift */; };
 		AB7600000000000000000013 /* QuickRecordingPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7600000000000000000002 /* QuickRecordingPacket.swift */; };
 		B4FFCDB408224031F7F47CB2 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 92ACD7A3D255025D6A7CDEA1 /* Pods_Runner.framework */; };
@@ -191,6 +192,7 @@
 		AA8800000000000000000002 /* WatchComplication.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WatchComplication.entitlements; sourceTree = "<group>"; };
 		AA9900000000000000000001 /* SystemVoiceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemVoiceBridge.swift; sourceTree = "<group>"; };
 		AA9900000000000000000002 /* SenseVoiceRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SenseVoiceRecognizer.swift; sourceTree = "<group>"; };
+		AA9900000000000000000003 /* OfflineSpeechModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineSpeechModels.swift; sourceTree = "<group>"; };
 		AB7600000000000000000003 /* QuickRecordingInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecordingInbox.swift; sourceTree = "<group>"; };
 		D21DFD0D9661FFEAA4DF27E8 /* Pods-Runner.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.profile.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"; sourceTree = "<group>"; };
 		D5811BF178331D8F5BDA7D68 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
@@ -356,6 +358,7 @@
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				AA9900000000000000000001 /* SystemVoiceBridge.swift */,
 				AA9900000000000000000002 /* SenseVoiceRecognizer.swift */,
+				AA9900000000000000000003 /* OfflineSpeechModels.swift */,
 				AB7600000000000000000004 /* silero_vad.onnx */,
 				AB7600000000000000000003 /* QuickRecordingInbox.swift */,
 				AA6600000000000000000001 /* ApplePurchaseStore.swift */,
@@ -740,6 +743,7 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				AA9900000000000000000011 /* SystemVoiceBridge.swift in Sources */,
 				AA9900000000000000000012 /* SenseVoiceRecognizer.swift in Sources */,
+				AA9900000000000000000013 /* OfflineSpeechModels.swift in Sources */,
 				AB7600000000000000000014 /* QuickRecordingInbox.swift in Sources */,
 				AB7600000000000000000013 /* QuickRecordingPacket.swift in Sources */,
 				AA6600000000000000000011 /* ApplePurchaseStore.swift in Sources */,

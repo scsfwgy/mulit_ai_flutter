@@ -1,15 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
+import 'package:mulit_ai_flutter/i18n/app_language.dart';
+import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/search/search_service.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
 import 'package:mulit_ai_flutter/watch/watch_chat.dart';
 import 'package:mulit_ai_flutter/voice/voice_settings_screen.dart';
-import 'package:mulit_ai_flutter/i18n/strings.dart';
 
 import 'sqflite_stub.dart';
 
@@ -133,6 +136,117 @@ void main() {
     store.values['voice_asr_id'] = cloud.id;
     expect(await selectedPhoneAsrId(store), cloud.id);
   });
+
+  test('Qwen selection stays on phone ASR and maps Qwen/download errors safely', () async {
+    final store = _Store();
+    await initializeSystemVoiceDefaults(store);
+    store.values[phoneLocalAsrSetting] = qwenVoiceId;
+    expect(await selectedPhoneAsrId(store), qwenVoiceId);
+    expect(isPhoneLocalAsr(qwenVoiceId), isTrue);
+    expect(isPhoneLocalAsr(senseVoiceId), isTrue);
+    expect(isPhoneLocalAsr(systemVoiceId), isFalse);
+    expect(
+      (await WatchChatProcessor(store: store).configuration())['systemAsr'],
+      true,
+    );
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    store.values['voice_asr_id'] = cloud.id;
+    expect(await selectedPhoneAsrId(store), cloud.id);
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+
+    final audio = Uint8List.fromList([1, 2]);
+    final calls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemVoice.channel, (call) async {
+          calls.add(call.method);
+          switch (call.method) {
+            case 'isQwenInstalled':
+              return true;
+            case 'prepareQwen':
+            case 'prepareSpeakerModels':
+              return null;
+            case 'transcribeWithQwen':
+              return calls.where((m) => m == 'transcribeWithQwen').length == 1
+                  ? '  你好 Qwen  '
+                  : '';
+          }
+          return null;
+        });
+
+    expect(await SystemVoice.isQwenInstalled(), isTrue);
+    await SystemVoice.prepareQwen();
+    await SystemVoice.prepareSpeakerModels();
+    expect(await SystemVoice.transcribeWithQwen(audio), '你好 Qwen');
+    await expectLater(
+      SystemVoice.transcribeWithQwen(audio),
+      throwsA(isA<VoiceException>()),
+    );
+    expect(calls, [
+      'isQwenInstalled',
+      'prepareQwen',
+      'prepareSpeakerModels',
+      'transcribeWithQwen',
+      'transcribeWithQwen',
+    ]);
+
+    for (final (code, expected) in [
+      ('qwen_unavailable', T('i18n.qwen_local_unavailable')),
+      ('offline_model_download', T('i18n.offline_model_download_failed')),
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemVoice.channel, (_) async {
+            throw PlatformException(code: code, message: 'internal');
+          });
+      await expectLater(
+        SystemVoice.prepareQwen(),
+        throwsA(isA<VoiceException>().having((e) => e.message, 'msg', expected)),
+      );
+    }
+  });
+
+  testWidgets(
+    'Qwen selection in voice settings prompts download confirmation when not installed',
+    (tester) async {
+      final calls = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemVoice.channel, (call) async {
+            calls.add(call.method);
+            if (call.method == 'isQwenInstalled') return false;
+            return null;
+          });
+      installEmptyDatabaseStub(
+        settings: {
+          'voice_asr_id': systemVoiceId,
+          'voice_tts_id': systemVoiceId,
+        },
+      );
+      await tester.pumpWidget(const MaterialApp(home: VoiceSettingsScreen()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(T('i18n.transcription_service')));
+      await tester.pumpAndSettle();
+      expect(find.text(T('i18n.qwen_local')), findsOneWidget);
+      await tester.tap(find.text(T('i18n.qwen_local')));
+      await tester.pumpAndSettle();
+
+      expect(find.text(T('i18n.qwen_download_confirm_title')), findsOneWidget);
+      await tester.tap(find.text(T('i18n.cancel')));
+      await tester.pumpAndSettle();
+      expect(calls, isNot(contains('prepareQwen')));
+
+      await tester.tap(find.text(T('i18n.transcription_service')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(T('i18n.qwen_local')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(T('i18n.qwen_download_confirm_action')));
+      await tester.pumpAndSettle();
+      expect(calls, contains('prepareQwen'));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 
   test('SenseVoice sends only PCM to the native recognizer and validates text', () async {
     final audio = Uint8List.fromList([1, 2]);
@@ -261,6 +375,342 @@ void main() {
       expect(voices.single.language, 'zh-CN');
       expect(voices.single.quality, 2);
       expect(voices.single.label, contains('Test voice'));
+    },
+  );
+
+  test(
+    'offline speech model helpers parse progress, format sizes, and route native progress events',
+    () async {
+      await I18n.load(AppLanguage.zh);
+      expect(formatOfflineModelBytes(512000), '500 KB');
+      expect(formatOfflineModelBytes(34 * 1024 * 1024), '34.0 MB');
+      expect(formatOfflineModelBytes(250 * 1024 * 1024), '250 MB');
+      expect(formatOfflineModelBytes(1073741824), '1.00 GB');
+
+      final parsed = OfflineModelProgress.fromMap({
+        'pack': 'qwen',
+        'fileIndex': 2,
+        'totalFiles': 6,
+        'bytesWritten': 50 * 1024 * 1024,
+        'bytesExpected': 100 * 1024 * 1024,
+        'verifying': false,
+      })!;
+      expect(parsed.percent, 50);
+      expect(parsed.fraction, closeTo((1 + 0.5) / 6, 0.0001));
+      expect(formatOfflineModelProgress(parsed), contains('50%'));
+      expect(
+        formatOfflineModelProgress(
+          const OfflineModelProgress(
+            pack: 'qwen',
+            fileIndex: 2,
+            totalFiles: 6,
+            bytesWritten: 1024 * 1024,
+            bytesExpected: -1,
+          ),
+        ),
+        contains('1.0 MB'),
+      );
+      expect(
+        formatOfflineModelProgress(
+          const OfflineModelProgress(
+            pack: 'speakers',
+            fileIndex: 1,
+            totalFiles: 2,
+            bytesWritten: 100,
+            bytesExpected: 100,
+            verifying: true,
+          ),
+        ),
+        contains('正在校验'),
+      );
+
+      final gate = Completer<void>();
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemVoice.channel, (call) async {
+            calls.add(call);
+            if (call.method == 'offlineModelStatuses') {
+              return {
+                'qwen': {'installed': true, 'bytes': 1024 * 1024 * 1024},
+                'speakers': {'installed': false, 'bytes': 0},
+              };
+            }
+            if (call.method == 'prepareQwen') {
+              await gate.future;
+            }
+            return null;
+          });
+
+      final statuses = await SystemVoice.offlineModelStatuses();
+      expect(statuses[OfflineModelPack.qwen]?.installed, isTrue);
+      expect(statuses[OfflineModelPack.qwen]?.bytes, 1024 * 1024 * 1024);
+      expect(statuses[OfflineModelPack.speakers]?.installed, isFalse);
+
+      final received = <OfflineModelProgress>[];
+      final prepareFuture = SystemVoice.prepareQwen(onProgress: received.add);
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            SystemVoice.channel.name,
+            SystemVoice.channel.codec.encodeMethodCall(
+              const MethodCall('offlineModelProgress', {
+                'pack': 'qwen',
+                'fileIndex': 2,
+                'totalFiles': 6,
+                'bytesWritten': 256 * 1024 * 1024,
+                'bytesExpected': 512 * 1024 * 1024,
+                'verifying': false,
+              }),
+            ),
+            (_) {},
+          );
+      gate.complete();
+      await prepareFuture;
+      expect(received, hasLength(1));
+      expect(received.single.percent, 50);
+
+      await SystemVoice.deleteOfflineModel(OfflineModelPack.qwen);
+      expect(calls.last.method, 'deleteOfflineModel');
+      expect(calls.last.arguments, {'pack': 'qwen'});
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemVoice.channel, (call) async {
+            if (call.method == 'prepareQwen') {
+              throw PlatformException(code: 'offline_model_cancelled');
+            }
+            if (call.method == 'offlineModelStatuses') {
+              return {
+                'qwen': {
+                  'installed': false,
+                  'bytes': 0,
+                  'partialBytes': 128 * 1024 * 1024,
+                },
+                'speakers': {'installed': false, 'bytes': 0, 'partialBytes': 0},
+              };
+            }
+            return null;
+          });
+      await expectLater(
+        SystemVoice.prepareQwen(),
+        throwsA(isA<VoiceDownloadCancelledException>()),
+      );
+      final partial = await SystemVoice.offlineModelStatuses();
+      expect(partial[OfflineModelPack.qwen]?.partialBytes, 128 * 1024 * 1024);
+      await SystemVoice.cancelOfflineModelDownload(OfflineModelPack.qwen);
+    },
+  );
+
+  testWidgets(
+    'VoiceSettingsScreen manages offline models with live progress, pause/resume, partial cleanup, and deletion fallback',
+    (tester) async {
+      await I18n.load(AppLanguage.zh);
+      var qwenInstalled = false;
+      var speakerInstalled = false;
+      var speakerPartialBytes = 0;
+      Completer<void>? speakerGate;
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemVoice.channel, (call) async {
+            calls.add(call);
+            switch (call.method) {
+              case 'offlineModelStatuses':
+                return {
+                  'qwen': {
+                    'installed': qwenInstalled,
+                    'bytes': qwenInstalled ? 1024 * 1024 * 1024 : 0,
+                    'partialBytes': 0,
+                  },
+                  'speakers': {
+                    'installed': speakerInstalled,
+                    'bytes': speakerInstalled ? 34 * 1024 * 1024 : 0,
+                    'partialBytes': speakerPartialBytes,
+                  },
+                };
+              case 'prepareSpeakerModels':
+                speakerGate = Completer<void>();
+                await speakerGate!.future;
+                speakerInstalled = true;
+                speakerPartialBytes = 0;
+                return null;
+              case 'cancelOfflineModelDownload':
+                speakerPartialBytes = 10 * 1024 * 1024;
+                speakerGate?.completeError(
+                  PlatformException(code: 'offline_model_cancelled'),
+                );
+                return null;
+              case 'deleteOfflineModel':
+                final pack = (call.arguments as Map?)?['pack'];
+                if (pack == 'qwen') qwenInstalled = false;
+                if (pack == 'speakers') speakerPartialBytes = 0;
+                return null;
+            }
+            return null;
+          });
+      qwenInstalled = true;
+      final settings = <String, String>{
+        phoneLocalAsrSetting: qwenVoiceId,
+        'voice_asr_id': systemVoiceId,
+        'voice_tts_id': systemVoiceId,
+      };
+      const dbChannel = MethodChannel('com.tekartik.sqflite');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(dbChannel, (call) async {
+        final args = call.arguments is Map
+            ? Map<String, Object?>.from(call.arguments as Map)
+            : <String, Object?>{};
+        switch (call.method) {
+          case 'getDatabasesPath':
+            return '/test';
+          case 'openDatabase':
+            return 1;
+          case 'query':
+            final sql = args['sql'] as String? ?? '';
+            if (sql.contains('user_version')) {
+              return [
+                {'user_version': 7},
+              ];
+            }
+            if (sql.contains('settings')) {
+              final arguments = args['arguments'] as List? ?? const <Object?>[];
+              for (final argument in arguments) {
+                if (argument is String && settings.containsKey(argument)) {
+                  return [
+                    {'value': settings[argument]},
+                  ];
+                }
+              }
+            }
+            return <Map<String, Object?>>[];
+          case 'insert':
+            final arguments = args['arguments'] as List? ?? const [];
+            if ((args['sql'] as String? ?? '').contains('settings') &&
+                arguments.length >= 2 &&
+                arguments[0] is String &&
+                arguments[1] is String) {
+              settings[arguments[0] as String] = arguments[1] as String;
+            }
+            return 1;
+          case 'update':
+          case 'delete':
+            return 0;
+          case 'execute':
+          case 'close':
+            return null;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(dbChannel, null));
+
+      await tester.pumpWidget(const MaterialApp(home: VoiceSettingsScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text(T('i18n.qwen_local')), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text(T('i18n.offline_speech_models')),
+        200,
+      );
+      expect(find.text(T('i18n.offline_model_qwen_title')), findsOneWidget);
+      expect(find.text(T('i18n.offline_model_speakers_title')), findsOneWidget);
+      expect(
+        find.text(F('i18n.offline_model_installed_size', ['1.00 GB'])),
+        findsOneWidget,
+      );
+      expect(
+        find.text(F('i18n.offline_model_not_downloaded', ['34 MB'])),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(T('i18n.offline_model_speakers_download_title')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(T('i18n.qwen_download_confirm_action')));
+      await tester.pump();
+      await tester.pump();
+
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            SystemVoice.channel.name,
+            SystemVoice.channel.codec.encodeMethodCall(
+              const MethodCall('offlineModelProgress', {
+                'pack': 'speakers',
+                'fileIndex': 2,
+                'totalFiles': 2,
+                'bytesWritten': 10 * 1024 * 1024,
+                'bytesExpected': 20 * 1024 * 1024,
+                'verifying': false,
+              }),
+            ),
+            (_) {},
+          );
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.textContaining('50%'), findsOneWidget);
+
+      // Tap while downloading to pause and keep partial cache on disk.
+      await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
+      await tester.pumpAndSettle();
+      expect(
+        calls.where((c) => c.method == 'cancelOfflineModelDownload').single.arguments,
+        {'pack': 'speakers'},
+      );
+      expect(
+        find.text(F('i18n.offline_model_partial_size', ['10.0 MB'])),
+        findsOneWidget,
+      );
+      expect(
+        find.text(T('i18n.offline_model_download_failed')),
+        findsNothing,
+      );
+
+      // Resume from partial cache without re-confirming first-time prompt.
+      await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
+      await tester.pumpAndSettle();
+      expect(find.text(T('i18n.offline_model_resume_action')), findsOneWidget);
+      expect(
+        find.text(T('i18n.offline_model_clear_partial_action')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(T('i18n.offline_model_resume_action')));
+      await tester.pump();
+      await tester.pump();
+
+      speakerGate!.complete();
+      await tester.pumpAndSettle();
+      expect(
+        find.text(F('i18n.offline_model_installed_size', ['34.0 MB'])),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text(T('i18n.offline_model_qwen_title')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(T('i18n.offline_model_delete_title')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(T('i18n.delete')));
+      await tester.pumpAndSettle();
+
+      expect(
+        calls.where((c) => c.method == 'deleteOfflineModel').single.arguments,
+        {'pack': 'qwen'},
+      );
+      expect(
+        find.text(F('i18n.offline_model_not_downloaded', ['1 GB'])),
+        findsOneWidget,
+      );
+      expect(await selectedPhoneAsrId(ChatStore.instance), senseVoiceId);
+      await tester.scrollUntilVisible(
+        find.text(T('i18n.sensevoice_local')),
+        -200,
+      );
+      expect(find.text(T('i18n.sensevoice_local')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 }

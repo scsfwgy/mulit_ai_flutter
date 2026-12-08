@@ -242,8 +242,8 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   StreamSubscription<Amplitude>? _amplitudeSubscription;
   bool _transcribing = false;
   String? _recordingAsrId;
-  bool get _recordingWithSenseVoice =>
-      supportsSenseVoice && _recordingAsrId == senseVoiceId;
+  bool get _recordingWithLocalAsr =>
+      supportsSenseVoice && isPhoneLocalAsr(_recordingAsrId);
   bool get _recordingWithSystemVoice =>
       supportsSystemVoice && _recordingAsrId == systemVoiceId;
   bool _preparingVoiceRecording = false;
@@ -1380,7 +1380,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       return;
     }
     _recordingAsrId = await selectedPhoneAsrId(ChatStore.instance);
-    if (!_recordingWithSenseVoice &&
+    if (!_recordingWithLocalAsr &&
         !_recordingWithSystemVoice &&
         await _selectedVoiceService('voice_asr_id', openSettings: false) ==
             null) {
@@ -1496,14 +1496,16 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       if (recording == null) {
         throw VoiceException(T('i18n.audio_capture_failed_try_again'));
       }
-      final data = await recording.finish(asWav: !_recordingWithSenseVoice);
+      final data = await recording.finish(asWav: !_recordingWithLocalAsr);
       if (!await _ensurePurchaseAccess() ||
           transcriptionGeneration != _transcriptionGeneration) {
         return;
       }
       final String transcript;
-      if (_recordingWithSenseVoice) {
-        transcript = await SystemVoice.transcribeWithSenseVoice(data);
+      if (_recordingWithLocalAsr) {
+        transcript = _recordingAsrId == qwenVoiceId
+            ? await SystemVoice.transcribeWithQwen(data)
+            : await SystemVoice.transcribeWithSenseVoice(data);
       } else if (_recordingWithSystemVoice) {
         transcript = await SystemVoice.transcribe(data, _speechLocale);
       } else {

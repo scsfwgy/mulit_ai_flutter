@@ -139,6 +139,11 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                 ),
               if (supportsSenseVoice)
                 _PrivacyRow(
+                  title: T('i18n.qwen_local'),
+                  detail: T('i18n.qwen_local_hint'),
+                ),
+              if (supportsSenseVoice)
+                _PrivacyRow(
                   title: T('i18n.quick_recordings'),
                   detail: T('i18n.quick_recording_privacy'),
                 ),

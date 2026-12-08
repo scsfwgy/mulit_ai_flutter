@@ -353,3 +353,28 @@ Future<void> cloudTranscribeQuickRecording({
     onProgress(done, targets.length);
   }
 }
+
+Future<void> qwenTranscribeQuickRecording({
+  required List<QuickRecordingPart> parts,
+  required Future<String?> Function(int index) transcribe,
+  required bool Function() canceled,
+  required void Function(int completed, int total) onProgress,
+  required Future<void> Function(Map<int, String>) save,
+}) async {
+  final targets = parts
+      .where((part) => part.hasAudio && !part.isPureSilence)
+      .toList();
+  if (targets.isEmpty) {
+    throw VoiceException(T('i18n.quick_cloud_no_audio'));
+  }
+  var done = 0;
+  onProgress(0, targets.length);
+  for (final part in targets) {
+    if (canceled()) throw ApiException(T('i18n.reply_stopped'));
+    final text = (await transcribe(part.index) ?? '').trim();
+    if (canceled()) throw ApiException(T('i18n.reply_stopped'));
+    await save({part.index: text});
+    done++;
+    onProgress(done, targets.length);
+  }
+}

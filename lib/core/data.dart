@@ -1289,7 +1289,7 @@ class ChatStore {
     required bool phoneLocal,
   }) async {
     await (await db).transaction((txn) async {
-      await _putSetting(txn, phoneLocalAsrSetting, phoneLocal ? '1' : '0');
+      await _putSetting(txn, phoneLocalAsrSetting, phoneLocal ? id : '0');
       if (!phoneLocal) await _putSetting(txn, 'voice_asr_id', id);
     });
     if (!phoneLocal) _watchConfigurationChanges.add(null);

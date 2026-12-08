@@ -68,7 +68,26 @@ final class QuickRecordingInbox {
             self.reply($0, result: result)
           }
         } else {
-          recognizer.transcribeFile(audio) { self.reply($0, result: result) }
+          let model: SenseVoiceRecognizer.Model
+          if let raw = args["model"] as? String {
+            guard let parsed = SenseVoiceRecognizer.Model(rawValue: raw) else {
+              result(FlutterError(code: "invalid_recording", message: nil, details: nil)); return
+            }
+            model = parsed
+          } else {
+            model = .senseVoice
+          }
+          recognizer.transcribeFile(audio, model: model) { self.reply($0, result: result) }
+        }
+      case "transcribeSpeakers":
+        guard let id = args["id"] as? String, QuickRecordingWire.validID(id),
+              let value = args["model"] as? String,
+              let model = SenseVoiceRecognizer.Model(rawValue: value),
+              let clips = try? self.recordingClips(id) else {
+          result(FlutterError(code: "invalid_recording", message: nil, details: nil)); return
+        }
+        SenseVoiceRecognizer.shared.transcribeSpeakers(clips, model: model) {
+          self.reply($0, result: result)
         }
       case "export":
         guard let id = args["id"] as? String, QuickRecordingWire.validID(id) else {
@@ -164,6 +183,25 @@ final class QuickRecordingInbox {
     let directory = directory(id)
     if FileManager.default.fileExists(atPath: directory.path) {
       try FileManager.default.removeItem(at: directory)
+    }
+  }
+
+  private func recordingClips(_ id: String) throws -> [SenseVoiceRecognizer.RecordingClip] {
+    let folder = directory(id)
+    guard let state = QuickRecordingWire.read(folder.appendingPathComponent("state.json"), as: QuickRecordingState.self),
+          state.isValid, state.id == id, state.phase == .finished, state.partCount > 0,
+          !FileManager.default.fileExists(atPath: audioMarker(id).path) else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    let audio = try audioFiles(id)
+    guard audio.count == state.partCount else { throw CocoaError(.fileReadCorruptFile) }
+    return try audio.enumerated().map { index, audio in
+      let manifest = folder.appendingPathComponent("part-\(index).json")
+      guard let part = QuickRecordingWire.read(manifest, as: QuickRecordingPart.self), part.isValid,
+            part.id == id, part.index == index, part.audioName == audio.lastPathComponent else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      return SenseVoiceRecognizer.RecordingClip(url: audio, offsetMs: max(0, part.startedAt - part.createdAt))
     }
   }
 

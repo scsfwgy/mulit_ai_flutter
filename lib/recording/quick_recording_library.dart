@@ -7,9 +7,50 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'package:mulit_ai_flutter/voice/voice_selection.dart';
+
+enum RecordingSpeakerModel {
+  senseVoice(senseVoiceId, 'i18n.sensevoice_local'),
+  qwen(qwenVoiceId, 'i18n.qwen_local');
+
+  const RecordingSpeakerModel(this.id, this.label);
+  final String id;
+  final String label;
+}
+
+class RecordingSpeakerTurn {
+  const RecordingSpeakerTurn(this.startMs, this.speakers, this.text);
+
+  final int startMs;
+  final List<int> speakers;
+  final String text;
+
+  static List<RecordingSpeakerTurn>? read(Object? value) {
+    if (value is! List) return null;
+    final turns = <RecordingSpeakerTurn>[];
+    for (final item in value) {
+      if (item
+          case {
+            'start': final int start,
+            'speakers': final List<Object?> speakers,
+            'text': final String text,
+          }
+          when start >= 0 &&
+              speakers.isNotEmpty &&
+              speakers.every((id) => id is int && id > 0) &&
+              text.trim().isNotEmpty) {
+        turns.add(RecordingSpeakerTurn(start, speakers.cast<int>(), text));
+      } else {
+        return null;
+      }
+    }
+    return turns;
+  }
+}
+
 enum QuickRecordingPhase { recording, paused, interrupted, finished }
 
-enum RecordingTextVersion { local, corrected, cloud }
+enum RecordingTextVersion { local, qwen, corrected, cloud }
 
 class RecordingActivity {
   const RecordingActivity(this.startMs, this.endMs, this.kind);
@@ -27,6 +68,7 @@ class QuickRecordingPart {
     required this.path,
     required this.transcript,
     this.audioBytes = 0,
+    this.qwen,
     this.corrected,
     this.cloud,
     this.cloudFailed = false,
@@ -39,6 +81,7 @@ class QuickRecordingPart {
   final String path;
   // An empty string is a completed clip without speech.
   final String? transcript;
+  final String? qwen;
   final String? corrected;
   final String? cloud;
   final bool cloudFailed;
@@ -83,6 +126,7 @@ class QuickRecordingPart {
   String? text(RecordingTextVersion version, {bool useLocalFallback = true}) =>
       switch (version) {
         RecordingTextVersion.local => transcript,
+        RecordingTextVersion.qwen => qwen,
         RecordingTextVersion.corrected =>
           corrected ?? (useLocalFallback ? transcript : null),
         RecordingTextVersion.cloud => cloud,
@@ -90,6 +134,10 @@ class QuickRecordingPart {
 
   String? textForSummary(RecordingTextVersion version) => switch (version) {
     RecordingTextVersion.local => transcript,
+    RecordingTextVersion.qwen =>
+      (qwen?.isNotEmpty == true)
+          ? qwen
+          : ((corrected?.isNotEmpty == true) ? corrected : transcript),
     RecordingTextVersion.corrected =>
       (corrected?.isNotEmpty == true) ? corrected : transcript,
     RecordingTextVersion.cloud =>
@@ -107,6 +155,7 @@ class QuickRecordingPart {
     durationMs: durationMs,
     path: path,
     transcript: text ?? transcript,
+    qwen: qwen,
     corrected: corrected,
     cloud: cloud,
     cloudFailed: cloudFailed,
@@ -136,6 +185,7 @@ class QuickRecording {
   int get timelineMs => parts.isEmpty ? 0 : parts.last.endMs;
   int get audioBytes => parts.fold(0, (total, part) => total + part.audioBytes);
   bool get hasAudio => audioBytes > 0;
+  bool get hasQwen => parts.any((part) => part.qwen?.isNotEmpty == true);
   bool get hasCorrected =>
       parts.any((part) => part.corrected?.isNotEmpty == true);
   bool get hasCloud => parts.any((part) => part.cloud?.isNotEmpty == true);
@@ -146,6 +196,11 @@ class QuickRecording {
   bool get waitingForWatch => parts.length < expectedCount;
   bool get canDeleteAudio =>
       hasAudio && phase == QuickRecordingPhase.finished && !waitingForWatch;
+  bool get canTranscribeSpeakers =>
+      canDeleteAudio &&
+      parts.isNotEmpty &&
+      missingIndices.isEmpty &&
+      parts.every((part) => part.hasAudio);
   List<int> get missingIndices {
     final present = parts.map((part) => part.index).toSet();
     return [
@@ -345,6 +400,9 @@ class QuickRecordingLibrary extends ChangeNotifier {
             transcript: await _readText(
               File(p.join(folder.path, 'text-$index.txt')),
             ),
+            qwen: await _readText(
+              File(p.join(folder.path, 'qwen-$index.txt')),
+            ),
             corrected: await _readText(
               File(p.join(folder.path, 'corrected-$index.txt')),
             ),
@@ -495,9 +553,17 @@ class QuickRecordingLibrary extends ChangeNotifier {
   Future<Uint8List?> audioSamples(String id, int index) =>
       channel.invokeMethod<Uint8List>('pcm', {'id': id, 'index': index});
 
+  Future<String?> transcribeClip(String id, int index, {required String model}) =>
+      channel.invokeMethod<String>('transcribe', {
+        'id': id,
+        'index': index,
+        'model': model,
+      });
+
   static String _editionFileName(RecordingTextVersion version, int index) =>
       switch (version) {
         RecordingTextVersion.local => 'text-$index.txt',
+        RecordingTextVersion.qwen => 'qwen-$index.txt',
         RecordingTextVersion.corrected => 'corrected-$index.txt',
         RecordingTextVersion.cloud => 'cloud-$index.txt',
       };
@@ -532,6 +598,47 @@ class QuickRecordingLibrary extends ChangeNotifier {
   Future<void> saveCloudFailure(String id, int index) async {
     if (await _save(id, 'cloud-failure-$index', '')) await refresh();
   }
+
+  final _speakerJobs =
+      <(String, RecordingSpeakerModel), Future<List<RecordingSpeakerTurn>?>>{};
+
+  Future<bool> hasCachedSpeakerTranscript(
+    String id,
+    RecordingSpeakerModel model,
+  ) async {
+    if (!_idPattern.hasMatch(id)) return false;
+    final root = await _resolveRoot();
+    final saved = await _readJson(
+      File(p.join(root.path, id, 'speakers-${model.id}.json')),
+    );
+    return RecordingSpeakerTurn.read(saved?['turns']) != null;
+  }
+
+  Future<List<RecordingSpeakerTurn>?> speakerTranscript(
+    String id,
+    RecordingSpeakerModel model,
+  ) => _speakerJobs.putIfAbsent((id, model), () async {
+    try {
+      if (!_idPattern.hasMatch(id)) return null;
+      final name = 'speakers-${model.id}.json';
+      final root = await _resolveRoot();
+      final saved = await _readJson(File(p.join(root.path, id, name)));
+      final cached = RecordingSpeakerTurn.read(saved?['turns']);
+      if (cached != null) return cached;
+      if (byId(id)?.canTranscribeSpeakers != true) return null;
+      final result = await channel.invokeListMethod<Object?>(
+        'transcribeSpeakers',
+        {'id': id, 'model': model.id},
+      );
+      final turns = RecordingSpeakerTurn.read(result);
+      if (turns == null) throw const FormatException('Invalid speaker turns');
+      return await _save(id, name, jsonEncode({'turns': result}))
+          ? turns
+          : null;
+    } finally {
+      _speakerJobs.remove((id, model));
+    }
+  });
 
   Future<bool> _save(String id, String name, String content) async {
     if (!_idPattern.hasMatch(id)) return false;
