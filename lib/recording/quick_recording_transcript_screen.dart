@@ -28,6 +28,41 @@ Color quickSpeakerColor(int speakerId) {
   return palette[(speakerId - 1).abs() % palette.length];
 }
 
+String _formatSpeakerTurnForCopy(RecordingSpeakerTurn turn) {
+  final elapsed = Duration(milliseconds: turn.startMs);
+  final minutes = elapsed.inMinutes.toString().padLeft(2, '0');
+  final seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
+  return '$minutes:$seconds  ${formatSpeakerLabel(turn.speakers)}\n${turn.text}';
+}
+
+List<RecordingSpeakerTurn> quickRecordingSpeakerTurns(
+  QuickRecording recording,
+  RecordingTextVersion version,
+) => switch (version) {
+  RecordingTextVersion.local => mergeConsecutiveSpeakerTurns([
+    for (final part in recording.parts) ...?part.localSpeakers,
+  ]),
+  RecordingTextVersion.qwen => mergeConsecutiveSpeakerTurns([
+    for (final part in recording.parts) ...?part.qwenSpeakers,
+  ]),
+  _ => const <RecordingSpeakerTurn>[],
+};
+
+String formatQuickRecordingCopyText(
+  QuickRecording recording,
+  RecordingTextVersion version,
+) {
+  final structuredTurns = quickRecordingSpeakerTurns(recording, version);
+  if (structuredTurns.isNotEmpty) {
+    return structuredTurns.map(_formatSpeakerTurnForCopy).join('\n\n');
+  }
+  return recording.parts
+      .map((part) => part.text(version, useLocalFallback: false)?.trim())
+      .whereType<String>()
+      .where((text) => text.isNotEmpty)
+      .join('\n\n');
+}
+
 class QuickRecordingTranscriptScreen extends StatefulWidget {
   const QuickRecordingTranscriptScreen({
     super.key,
@@ -64,13 +99,6 @@ class _QuickRecordingTranscriptScreenState
       return;
     }
     widget.library.identifySpeakersNow(id);
-  }
-
-  String _speakerText(RecordingSpeakerTurn turn) {
-    final elapsed = Duration(milliseconds: turn.startMs);
-    final minutes = elapsed.inMinutes.toString().padLeft(2, '0');
-    final seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
-    return '$minutes:$seconds  ${formatSpeakerLabel(turn.speakers)}\n${turn.text}';
   }
 
   TextSpan _buildRichTranscript(
@@ -163,7 +191,6 @@ class _QuickRecordingTranscriptScreenState
     listenable: widget.library,
     builder: (context, _) {
       final recording = widget.library.byId(widget.id);
-      final parts = recording?.parts ?? const [];
       final segmentedVersions = [
         RecordingTextVersion.local,
         if (supportsSenseVoice || (recording?.hasQwen ?? false))
@@ -174,26 +201,12 @@ class _QuickRecordingTranscriptScreenState
       final currentVersion = segmentedVersions.contains(_version)
           ? _version
           : RecordingTextVersion.local;
-      final structuredTurns = switch (currentVersion) {
-        RecordingTextVersion.local => mergeConsecutiveSpeakerTurns([
-          for (final part in parts) ...?part.localSpeakers,
-        ]),
-        RecordingTextVersion.qwen => mergeConsecutiveSpeakerTurns([
-          for (final part in parts) ...?part.qwenSpeakers,
-        ]),
-        _ => const <RecordingSpeakerTurn>[],
-      };
-      final transcript = structuredTurns.isNotEmpty
-          ? structuredTurns.map(_speakerText).join('\n\n')
-          : parts
-                .map(
-                  (part) => part
-                      .text(currentVersion, useLocalFallback: false)
-                      ?.trim(),
-                )
-                .whereType<String>()
-                .where((text) => text.isNotEmpty)
-                .join('\n\n');
+      final structuredTurns = recording == null
+          ? const <RecordingSpeakerTurn>[]
+          : quickRecordingSpeakerTurns(recording, currentVersion);
+      final transcript = recording == null
+          ? ''
+          : formatQuickRecordingCopyText(recording, currentVersion);
       final statusRow = _speakerStatusRow(recording);
       return Scaffold(
         backgroundColor: IosColors.background,

@@ -750,7 +750,7 @@
   "i18n.quick_cloud_key_missing": "所选云端语音服务缺少 API Key，请在语音服务或录音设置中检查。",
   "i18n.quick_version_local": "原始识别",
   "i18n.quick_version_qwen": "Qwen 转写",
-  "i18n.quick_version_corrected": "文字校验",
+  "i18n.quick_version_corrected": "文字校正",
   "i18n.quick_version_cloud": "云端转写",
   "i18n.quick_qwen_retranscribe": "Qwen 离线转写",
   "i18n.quick_cancel_qwen": "取消 Qwen 转写",
@@ -994,5 +994,15 @@
   "i18n.quick_phone_recording_active": "手机正在录音",
   "i18n.quick_phone_recording_paused": "手机录音已暂停",
   "i18n.quick_recording_pause_first": "请先暂停或结束当前的随手录音",
-  "i18n.quick_phone_record_mic_denied": "请允许 AI Link 使用麦克风权限"
+  "i18n.quick_phone_record_mic_denied": "请允许 AI Link 使用麦克风权限",
+  "i18n.quick_tab_transcript": "转写",
+  "i18n.quick_optimize_transcript": "优化",
+  "i18n.quick_optimize_sheet_title": "优化与重新转写",
+  "i18n.quick_compare_versions": "对比",
+  "i18n.quick_correct_text_short_hint": "用 AI 修正错别字、标点与断句",
+  "i18n.quick_qwen_short_hint": "本机离线高精度转写，不上传音频",
+  "i18n.quick_cloud_short_hint": "上传原音至云端语音服务重新识别",
+  "i18n.quick_speakers_short_hint": "本机离线区分不同发言人",
+  "i18n.quick_summary_empty_hint": "根据转写内容提炼摘要、关键要点、决定与待办。",
+  "i18n.quick_summary_regenerate": "重新生成"
 }

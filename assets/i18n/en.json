@@ -994,5 +994,15 @@
   "i18n.quick_phone_recording_active": "Recording on phone",
   "i18n.quick_phone_recording_paused": "Phone recording paused",
   "i18n.quick_recording_pause_first": "Pause or finish the active quick recording first",
-  "i18n.quick_phone_record_mic_denied": "Allow microphone access for AI Link in device settings"
+  "i18n.quick_phone_record_mic_denied": "Allow microphone access for AI Link in device settings",
+  "i18n.quick_tab_transcript": "Transcript",
+  "i18n.quick_optimize_transcript": "Enhance",
+  "i18n.quick_optimize_sheet_title": "Enhance & re-transcribe",
+  "i18n.quick_compare_versions": "Compare",
+  "i18n.quick_correct_text_short_hint": "Fix typos, punctuation, and sentence breaks with AI",
+  "i18n.quick_qwen_short_hint": "High-accuracy offline transcription on this device",
+  "i18n.quick_cloud_short_hint": "Upload original audio to a cloud speech service",
+  "i18n.quick_speakers_short_hint": "Identify different speakers offline on this device",
+  "i18n.quick_summary_empty_hint": "Extract a concise overview, key points, decisions, and action items from the transcript.",
+  "i18n.quick_summary_regenerate": "Regenerate"
 }

@@ -295,12 +295,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('跳过静音'), findsOneWidget);
+      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.pumpAndSettle();
       expect(find.text('云端大模型重新转写'), findsOneWidget);
       expect(find.text('文字校正'), findsOneWidget);
 
       // Missing key stops before upload and shows guidance.
-      await tester.ensureVisible(find.text('云端大模型重新转写'));
-      await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
       expect(find.text('前往录音设置'), findsOneWidget);
@@ -477,7 +477,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('云端大模型重新转写'));
+      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
@@ -496,7 +496,7 @@ void main() {
       expect(uploads, 0);
 
       // Confirming uploads and switches to cloud transcript view.
-      await tester.ensureVisible(find.text('云端大模型重新转写'));
+      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
@@ -623,6 +623,11 @@ void main() {
 
     await tester.tap(find.byIcon(CupertinoIcons.waveform));
     await tester.pumpAndSettle();
+    expect(find.text('校验内容'), findsOneWidget);
+    expect(find.text('原始内容'), findsNothing);
+    expect(find.text('文字校验'), findsNothing);
+    await tester.tap(find.text(T('i18n.quick_compare_versions')));
+    await tester.pumpAndSettle();
     expect(find.text('原始内容'), findsOneWidget);
     expect(find.text('校验内容'), findsOneWidget);
     expect(find.text('云端转写失败'), findsOneWidget);
@@ -641,6 +646,8 @@ void main() {
       RecordingTextVersion.qwen,
       RecordingTextVersion.corrected,
     });
+    await tester.tap(find.byIcon(CupertinoIcons.ellipsis_circle));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('查看全文'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('原始识别'));
@@ -1081,7 +1088,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Qwen 转写'), findsWidgets);
+      expect(find.text(T('i18n.quick_compare_versions')), findsNothing);
+      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.pumpAndSettle();
       expect(find.text('Qwen 离线转写'), findsOneWidget);
 
       await tester.tap(find.text('Qwen 离线转写'));
@@ -1096,6 +1105,8 @@ void main() {
       await tester.pumpAndSettle();
 
       qwenInstalled = true;
+      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Qwen 离线转写'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Qwen 离线转写').last);
@@ -1109,9 +1120,25 @@ void main() {
         'index': 0,
         'model': 'qwen3-asr-0.6b',
       });
-      await tester.scrollUntilVisible(find.text('SenseVoice 结果'), 200);
+      expect(find.text('Qwen 离线对比文本'), findsOneWidget);
+      expect(find.text('Qwen 转写'), findsOneWidget);
+      await tester.tap(find.text(T('i18n.quick_compare_versions')));
+      await tester.pumpAndSettle();
+      final timelineScrollable = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.text('SenseVoice 结果'),
+        200,
+        scrollable: timelineScrollable,
+      );
       expect(find.text('SenseVoice 结果'), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('Qwen 离线对比文本'), 200);
+      await tester.scrollUntilVisible(
+        find.text('Qwen 离线对比文本'),
+        200,
+        scrollable: timelineScrollable,
+      );
       expect(find.text('Qwen 离线对比文本'), findsOneWidget);
 
       debugDefaultTargetPlatformOverride = null;
@@ -1164,7 +1191,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('正在录音 · 已同步 0:25'), findsOneWidget);
+      expect(find.textContaining('正在录音 · 已同步 0:25'), findsOneWidget);
       expect(
         find.text('手表每 25 秒自动同步一段并离线转写，页面会自动刷新。'),
         findsOneWidget,
@@ -1178,7 +1205,7 @@ void main() {
       });
       await tester.pumpAndSettle();
 
-      expect(find.text('已结束 · 0:25'), findsOneWidget);
+      expect(find.textContaining('已结束 · 0:25'), findsOneWidget);
       expect(
         find.text('手表每 25 秒自动同步一段并离线转写，页面会自动刷新。'),
         findsNothing,
@@ -1313,7 +1340,7 @@ void main() {
       expect(find.text('说话人 2'), findsOneWidget);
       expect(find.text('好的，我看一下。'), findsOneWidget);
 
-      await tester.scrollUntilVisible(find.text('Qwen 离线转写'), -200);
+      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Qwen 离线转写'));
       await tester.pumpAndSettle();
@@ -1333,7 +1360,14 @@ void main() {
 
       expect(calls.single.method, 'transcribeSegments');
       expect((calls.single.arguments as Map)['model'], 'qwen3-asr-0.6b');
-      await tester.scrollUntilVisible(find.text('Qwen 第一句'), 200);
+      await tester.scrollUntilVisible(
+        find.text('Qwen 第一句'),
+        200,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        ),
+      );
       expect(find.text('Qwen 第一句'), findsOneWidget);
       expect(find.text('Qwen 第二句'), findsOneWidget);
       debugDefaultTargetPlatformOverride = null;
@@ -1363,6 +1397,128 @@ void main() {
       await tester.pumpAndSettle();
       expect(await settings.autoIdentifySpeakers(), isFalse);
       expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'QuickRecordingDetailScreen separates summary tab, copies active tab text, and hides chips for silence',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+
+      final silenceLibrary = QuickRecordingLibrary()
+        ..loading = false
+        ..recordings = [
+          QuickRecording(
+            id: _id,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(_start),
+            phase: QuickRecordingPhase.finished,
+            expectedCount: 1,
+            parts: [
+              QuickRecordingPart(
+                index: 0,
+                offsetMs: 0,
+                durationMs: 1000,
+                path: '/tmp/silence.m4a',
+                transcript: '',
+                audioBytes: 1024,
+              ),
+            ],
+          ),
+        ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingDetailScreen(
+            id: _id,
+            library: silenceLibrary,
+            summaryAccess: () async => true,
+            recordingSettings: RecordingSettings(_FakeChatStore()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Silence-only recording must not show ungenerated Qwen/Corrected chips.
+      expect(find.text('Qwen 转写'), findsNothing);
+      expect(find.text('文字校正'), findsNothing);
+      expect(find.text(T('i18n.quick_compare_versions')), findsNothing);
+      expect(find.text(T('i18n.quick_recording_no_speech')), findsOneWidget);
+
+      await tester.tap(find.text(T('i18n.quick_recording_ai_summary')));
+      await tester.pumpAndSettle();
+      expect(find.text(T('i18n.quick_recording_no_text_in_range')), findsOneWidget);
+
+      // Recording with transcript and existing summary supports both tabs & copy.
+      final summaryLibrary = QuickRecordingLibrary()
+        ..loading = false
+        ..recordings = [
+          QuickRecording(
+            id: _id,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(_start),
+            phase: QuickRecordingPhase.finished,
+            expectedCount: 1,
+            summary: const QuickRecordingSummary(
+              '这是总结正文',
+              'gpt-4o',
+              0,
+              25000,
+            ),
+            parts: [
+              QuickRecordingPart(
+                index: 0,
+                offsetMs: 0,
+                durationMs: 25000,
+                path: '/tmp/speech.m4a',
+                transcript: '这是转写正文',
+                audioBytes: 2048,
+              ),
+            ],
+          ),
+        ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingDetailScreen(
+            key: const ValueKey('summary-case'),
+            id: _id,
+            library: summaryLibrary,
+            summaryAccess: () async => true,
+            recordingSettings: RecordingSettings(_FakeChatStore()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('这是转写正文'), findsOneWidget);
+      await tester.tap(find.byIcon(CupertinoIcons.doc_on_doc));
+      await tester.pumpAndSettle();
+      expect(copied, '这是转写正文');
+
+      await tester.tap(find.text(T('i18n.quick_recording_ai_summary')));
+      await tester.pumpAndSettle();
+      expect(find.text('这是总结正文'), findsOneWidget);
+      await tester.tap(find.byIcon(CupertinoIcons.doc_on_doc));
+      await tester.pumpAndSettle();
+      expect(copied, '这是总结正文');
+
       debugDefaultTargetPlatformOverride = null;
     },
   );

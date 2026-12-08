@@ -750,7 +750,7 @@
   "i18n.quick_cloud_key_missing": "所選雲端語音服務缺少 API Key，請在語音服務或錄音設定中檢查。",
   "i18n.quick_version_local": "原始辨識",
   "i18n.quick_version_qwen": "Qwen 轉錄",
-  "i18n.quick_version_corrected": "文字校驗",
+  "i18n.quick_version_corrected": "文字校正",
   "i18n.quick_version_cloud": "雲端轉寫",
   "i18n.quick_qwen_retranscribe": "Qwen 離線轉錄",
   "i18n.quick_cancel_qwen": "取消 Qwen 轉錄",
@@ -994,5 +994,15 @@
   "i18n.quick_phone_recording_active": "手機正在錄音",
   "i18n.quick_phone_recording_paused": "手機錄音已暫停",
   "i18n.quick_recording_pause_first": "請先暫停或結束目前的隨手錄音",
-  "i18n.quick_phone_record_mic_denied": "請允許 AI Link 使用麥克風權限"
+  "i18n.quick_phone_record_mic_denied": "請允許 AI Link 使用麥克風權限",
+  "i18n.quick_tab_transcript": "轉寫",
+  "i18n.quick_optimize_transcript": "優化",
+  "i18n.quick_optimize_sheet_title": "優化與重新轉寫",
+  "i18n.quick_compare_versions": "對比",
+  "i18n.quick_correct_text_short_hint": "用 AI 修正錯別字、標點與斷句",
+  "i18n.quick_qwen_short_hint": "本機離線高精度轉錄，不上傳音訊",
+  "i18n.quick_cloud_short_hint": "上傳原音至雲端語音服務重新辨識",
+  "i18n.quick_speakers_short_hint": "本機離線區分不同發言人",
+  "i18n.quick_summary_empty_hint": "根據轉寫內容提煉摘要、關鍵重點、決定與待辦。",
+  "i18n.quick_summary_regenerate": "重新產生"
 }
