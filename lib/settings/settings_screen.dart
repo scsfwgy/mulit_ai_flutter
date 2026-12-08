@@ -26,9 +26,10 @@ import 'package:mulit_ai_flutter/agent/agent_screen.dart';
 import 'package:mulit_ai_flutter/agent/agent_presentation.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.canClearData});
+  const SettingsScreen({super.key, this.canClearData, this.onQuickRecordings});
 
   final bool Function()? canClearData;
+  final Future<void> Function(BuildContext context)? onQuickRecordings;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -88,6 +89,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 leading: Icon(CupertinoIcons.folder, color: IosColors.blue),
                 onTap: _openLibrary,
               ),
+              if (widget.onQuickRecordings case final openRecordings?)
+                IosRow(
+                  title: T('i18n.quick_recordings'),
+                  leading: Icon(CupertinoIcons.waveform, color: IosColors.blue),
+                  onTap: () => openRecordings(context),
+                ),
             ],
           ),
           IosSection(

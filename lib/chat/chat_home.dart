@@ -875,7 +875,12 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   Future<void> _openSettings() async {
     if (!await _saveDraft() || !mounted) return;
     final target = await _pushRoute<Object>(
-      appPageRoute(builder: (_) => SettingsScreen(canClearData: _canClearData)),
+      appPageRoute(
+        builder: (_) => SettingsScreen(
+          canClearData: _canClearData,
+          onQuickRecordings: supportsSenseVoice ? _openQuickRecordings : null,
+        ),
+      ),
       resetToChat: true,
     );
     if (target is StoredChatFile) {
@@ -1062,11 +1067,11 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     await _openSettings();
   }
 
-  Future<void> _openQuickRecordings() async {
+  Future<void> _openQuickRecordings(BuildContext origin) async {
     final statuses = await SystemVoice.offlineModelStatuses();
-    if (!mounted) return;
+    if (!mounted || !origin.mounted) return;
     if (statuses[OfflineModelPack.senseVoice]?.installed != true) {
-      await promptOfflineModelVoiceSettings(context, [
+      await promptOfflineModelVoiceSettings(origin, [
         T('i18n.offline_model_sensevoice_title'),
       ]);
       return;
@@ -2609,7 +2614,9 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     onSelect: _chooseTopic,
     onNew: _newFromDrawer,
     onSettings: _settingsFromDrawer,
-    onQuickRecordings: supportsSenseVoice ? _openQuickRecordings : null,
+    onQuickRecordings: supportsSenseVoice
+        ? () => _openQuickRecordings(context)
+        : null,
     onChanged: _load,
   );
 

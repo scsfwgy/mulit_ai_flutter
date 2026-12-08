@@ -1,9 +1,39 @@
 import XCTest
 import StoreKit
 import StoreKitTest
+import UIKit
 @testable import Runner
 
 final class RunnerTests: XCTestCase {
+  @MainActor
+  func testOfflineDownloadsRestoreIdleTimerAfterLastTask() async {
+    let bridge = SystemVoiceBridge()
+    let application = UIApplication.shared
+    let initial = application.isIdleTimerDisabled
+    defer { application.isIdleTimerDisabled = initial }
+    application.isIdleTimerDisabled = false
+
+    await bridge.withOfflineDownloadAwake {
+      XCTAssertTrue(application.isIdleTimerDisabled)
+      do {
+        try await bridge.withOfflineDownloadAwake {
+          XCTAssertTrue(application.isIdleTimerDisabled)
+          throw CancellationError()
+        }
+        XCTFail("Expected cancellation")
+      } catch is CancellationError {
+        XCTAssertTrue(application.isIdleTimerDisabled)
+      } catch {
+        XCTFail("Unexpected error: \(error)")
+      }
+    }
+    XCTAssertFalse(application.isIdleTimerDisabled)
+
+    application.isIdleTimerDisabled = true
+    await bridge.withOfflineDownloadAwake {}
+    XCTAssertTrue(application.isIdleTimerDisabled)
+  }
+
   func testQuickRecordingInboxDeduplicatesAndRejectsCorruptClips() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

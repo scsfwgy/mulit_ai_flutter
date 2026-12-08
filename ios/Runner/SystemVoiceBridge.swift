@@ -1,6 +1,7 @@
 import AVFoundation
 import Flutter
 import Speech
+import UIKit
 
 /// System speech stays in the foreground iPhone engine; Watch uses system text input.
 final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
@@ -16,6 +17,8 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
   private var channel: FlutterMethodChannel?
   private var recognitionID: UUID?
   private var interruptionObserver: NSObjectProtocol?
+  @MainActor private var activeModelDownloads = 0
+  @MainActor private var idleTimerWasDisabled = false
 
   func attach(messenger: FlutterBinaryMessenger) {
     synthesizer.delegate = self
@@ -128,7 +131,9 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
           }
           Task { @MainActor in
             do {
-              try await OfflineSpeechModels.shared.prepare(pack)
+              try await self.withOfflineDownloadAwake {
+                try await OfflineSpeechModels.shared.prepare(pack)
+              }
               result(nil)
             } catch is CancellationError {
               result(self.makeError("offline_model_cancelled"))
@@ -178,6 +183,23 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
         default: result(FlutterMethodNotImplemented)
         }
       }
+  }
+
+  @MainActor
+  func withOfflineDownloadAwake(_ operation: () async throws -> Void) async rethrows {
+    let application = UIApplication.shared
+    if activeModelDownloads == 0 {
+      idleTimerWasDisabled = application.isIdleTimerDisabled
+      application.isIdleTimerDisabled = true
+    }
+    activeModelDownloads += 1
+    defer {
+      activeModelDownloads -= 1
+      if activeModelDownloads == 0 {
+        application.isIdleTimerDisabled = idleTimerWasDisabled
+      }
+    }
+    try await operation()
   }
 
   private func makeError(_ code: String) -> FlutterError {

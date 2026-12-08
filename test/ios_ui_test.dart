@@ -211,6 +211,23 @@ void main() {
     expect(find.text('开源许可'), findsOneWidget);
   });
 
+  testWidgets('settings opens the shared quick recordings entry', (tester) async {
+    final entry = find.widgetWithText(IosRow, T('i18n.quick_recordings'));
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    expect(entry, findsNothing);
+
+    BuildContext? origin;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(onQuickRecordings: (context) async {
+          origin = context;
+        }),
+      ),
+    );
+    await tester.tap(entry);
+    expect(origin?.widget, isA<SettingsScreen>());
+  });
+
   test(
     'English labels resolve without changing provider names or model IDs',
     () {
