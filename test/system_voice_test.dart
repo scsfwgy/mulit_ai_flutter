@@ -334,7 +334,6 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: VoiceSettingsScreen()));
       await tester.pumpAndSettle();
       expect(find.text(T('i18n.apple_system_voice')), findsNWidgets(2));
-      expect(find.text(T('i18n.add_voice_provider')), findsOneWidget);
       expect(find.text(T('i18n.system_speech_voice')), findsOneWidget);
       await tester.tap(find.text(T('i18n.system_speech_voice')));
       await tester.pumpAndSettle();
@@ -348,6 +347,8 @@ void main() {
       expect(find.text(T('i18n.none')), findsOneWidget);
       await tester.tap(find.text(T('i18n.cancel')));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text(T('i18n.add_voice_provider')), 200);
+      expect(find.text(T('i18n.add_voice_provider')), findsOneWidget);
       await tester.scrollUntilVisible(find.text(T('i18n.watch_system_dictation_recommendation')), 200);
       expect(find.text(T('i18n.watch_system_dictation_recommendation')), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -503,6 +504,7 @@ void main() {
     'VoiceSettingsScreen manages offline models with live progress, pause/resume, partial cleanup, and deletion fallback',
     (tester) async {
       await I18n.load(AppLanguage.zh);
+      var senseVoiceInstalled = true;
       var qwenInstalled = false;
       var speakerInstalled = false;
       var speakerPartialBytes = 0;
@@ -514,6 +516,11 @@ void main() {
             switch (call.method) {
               case 'offlineModelStatuses':
                 return {
+                  'sensevoice': {
+                    'installed': senseVoiceInstalled,
+                    'bytes': senseVoiceInstalled ? 228 * 1024 * 1024 : 0,
+                    'partialBytes': 0,
+                  },
                   'qwen': {
                     'installed': qwenInstalled,
                     'bytes': qwenInstalled ? 1024 * 1024 * 1024 : 0,
@@ -525,6 +532,9 @@ void main() {
                     'partialBytes': speakerPartialBytes,
                   },
                 };
+              case 'prepareSenseVoice':
+                senseVoiceInstalled = true;
+                return null;
               case 'prepareSpeakerModels':
                 speakerGate = Completer<void>();
                 await speakerGate!.future;
@@ -539,6 +549,7 @@ void main() {
                 return null;
               case 'deleteOfflineModel':
                 final pack = (call.arguments as Map?)?['pack'];
+                if (pack == 'sensevoice') senseVoiceInstalled = false;
                 if (pack == 'qwen') qwenInstalled = false;
                 if (pack == 'speakers') speakerPartialBytes = 0;
                 return null;
@@ -610,8 +621,13 @@ void main() {
         find.text(T('i18n.offline_speech_models')),
         200,
       );
+      expect(find.text(T('i18n.offline_model_sensevoice_title')), findsOneWidget);
       expect(find.text(T('i18n.offline_model_qwen_title')), findsOneWidget);
       expect(find.text(T('i18n.offline_model_speakers_title')), findsOneWidget);
+      expect(
+        find.text(F('i18n.offline_model_installed_size', ['228 MB'])),
+        findsOneWidget,
+      );
       expect(
         find.text(F('i18n.offline_model_installed_size', ['1.00 GB'])),
         findsOneWidget,
@@ -703,11 +719,37 @@ void main() {
         findsOneWidget,
       );
       expect(await selectedPhoneAsrId(ChatStore.instance), senseVoiceId);
+
+      // Delete SenseVoiceSmall when Qwen is not installed: falls back to system voice.
       await tester.scrollUntilVisible(
-        find.text(T('i18n.sensevoice_local')),
-        -200,
+        find.text(T('i18n.offline_model_sensevoice_title')),
+        200,
       );
-      expect(find.text(T('i18n.sensevoice_local')), findsOneWidget);
+      await tester.tap(find.text(T('i18n.offline_model_sensevoice_title')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(T('i18n.delete')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(F('i18n.offline_model_not_downloaded', ['228 MB'])),
+        findsOneWidget,
+      );
+      expect(await selectedPhoneAsrId(ChatStore.instance), systemVoiceId);
+
+      // Selecting SenseVoiceSmall when not downloaded prompts download confirmation.
+      await tester.ensureVisible(find.text(T('i18n.transcription_service')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(T('i18n.transcription_service')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(T('i18n.sensevoice_local')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(T('i18n.sensevoice_download_confirm_title')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text(T('i18n.qwen_download_confirm_action')));
+      await tester.pumpAndSettle();
+      expect(calls.any((c) => c.method == 'prepareSenseVoice'), isTrue);
+      expect(await selectedPhoneAsrId(ChatStore.instance), senseVoiceId);
 
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;

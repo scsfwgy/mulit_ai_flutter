@@ -469,12 +469,9 @@ final class SenseVoiceRecognizer {
   }
 
   private func makeSenseVoiceRecognizer() throws -> OpaquePointer? {
-    guard let url = Bundle.main.url(forResource: "AILinkSenseVoice", withExtension: "bundle"),
-          let bundle = Bundle(url: url),
-          let model = bundle.path(forResource: "model.int8", ofType: "onnx"),
-          let tokens = bundle.path(forResource: "tokens", ofType: "txt") else {
-      throw Failure.unavailable
-    }
+    let folder = try OfflineSpeechModels.installed(.senseVoice)
+    let model = folder.appendingPathComponent("model.int8.onnx").path
+    let tokens = folder.appendingPathComponent("tokens.txt").path
     return model.withCString { modelPath in
       tokens.withCString { tokensPath in
         "auto".withCString { language in

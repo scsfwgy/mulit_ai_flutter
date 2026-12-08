@@ -59,11 +59,13 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
   List<VoiceProviderConfig> _services = [];
   String? _asrId;
   bool _preparingAsr = false;
+  OfflineModelPack? _preparingAsrPack;
   String? _preparingAsrProgress;
   String? _ttsId;
   String _systemVoiceIdentifier = '';
   List<SystemSpeechVoice> _systemVoices = [];
   Map<OfflineModelPack, OfflineModelStatus> _modelStatuses = const {
+    OfflineModelPack.senseVoice: OfflineModelStatus(installed: false, bytes: 0),
     OfflineModelPack.qwen: OfflineModelStatus(installed: false, bytes: 0),
     OfflineModelPack.speakers: OfflineModelStatus(installed: false, bytes: 0),
   };
@@ -172,23 +174,23 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     if (value == null) return;
     final store = ChatStore.instance;
     if (asr && supportsSenseVoice) {
-      if (value == qwenVoiceId) {
-        var installed = false;
-        try {
-          installed = await SystemVoice.isQwenInstalled();
-        } on VoiceException {
-          installed = false;
-        }
+      if (value == senseVoiceId || value == qwenVoiceId) {
+        final pack = value == senseVoiceId
+            ? OfflineModelPack.senseVoice
+            : OfflineModelPack.qwen;
+        final statuses = await SystemVoice.offlineModelStatuses();
         if (!mounted) return;
+        final status = statuses[pack];
+        final installed = status?.installed == true;
         if (!installed) {
-          final hasPartial =
-              (_modelStatuses[OfflineModelPack.qwen]?.partialBytes ?? 0) > 0;
+          final hasPartial = (status?.partialBytes ?? 0) > 0;
           if (!hasPartial) {
+            final (titleKey, bodyKey) = _confirmKeys(pack);
             final confirmed = await showCupertinoDialog<bool>(
               context: context,
               builder: (dialog) => CupertinoAlertDialog(
-                title: Text(T('i18n.qwen_download_confirm_title')),
-                content: Text(T('i18n.qwen_download_confirm_body')),
+                title: Text(T(titleKey)),
+                content: Text(T(bodyKey)),
                 actions: [
                   CupertinoDialogAction(
                     onPressed: () => Navigator.pop(dialog, false),
@@ -204,36 +206,42 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
             );
             if (confirmed != true || !mounted) return;
           }
-        }
-        setState(() {
-          _preparingAsr = true;
-          _preparingAsrProgress = null;
-          _downloadingModels[OfflineModelPack.qwen] = null;
-        });
-        try {
-          await SystemVoice.prepareQwen(
-            onProgress: (progress) {
+          setState(() {
+            _preparingAsr = true;
+            _preparingAsrPack = pack;
+            _preparingAsrProgress = null;
+            _downloadingModels[pack] = null;
+          });
+          try {
+            void onProgress(OfflineModelProgress progress) {
               if (!mounted) return;
               setState(() {
                 _preparingAsrProgress = formatOfflineModelProgress(progress);
-                _downloadingModels[OfflineModelPack.qwen] = progress;
+                _downloadingModels[pack] = progress;
               });
-            },
-          );
-        } on VoiceDownloadCancelledException {
-          await _load();
-          return;
-        } on VoiceException catch (error) {
-          if (mounted) showIosNotice(context, error.message);
-          await _load();
-          return;
-        } finally {
-          if (mounted) {
-            setState(() {
-              _preparingAsr = false;
-              _preparingAsrProgress = null;
-              _downloadingModels.remove(OfflineModelPack.qwen);
-            });
+            }
+
+            if (pack == OfflineModelPack.senseVoice) {
+              await SystemVoice.prepareSenseVoice(onProgress: onProgress);
+            } else {
+              await SystemVoice.prepareQwen(onProgress: onProgress);
+            }
+          } on VoiceDownloadCancelledException {
+            await _load();
+            return;
+          } on VoiceException catch (error) {
+            if (mounted) showIosNotice(context, error.message);
+            await _load();
+            return;
+          } finally {
+            if (mounted) {
+              setState(() {
+                _preparingAsr = false;
+                _preparingAsrPack = null;
+                _preparingAsrProgress = null;
+                _downloadingModels.remove(pack);
+              });
+            }
           }
         }
       }
@@ -305,6 +313,27 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     await _load();
   }
 
+  String _packTitleKey(OfflineModelPack pack) => switch (pack) {
+    OfflineModelPack.senseVoice => 'i18n.offline_model_sensevoice_title',
+    OfflineModelPack.qwen => 'i18n.offline_model_qwen_title',
+    OfflineModelPack.speakers => 'i18n.offline_model_speakers_title',
+  };
+
+  (String, String) _confirmKeys(OfflineModelPack pack) => switch (pack) {
+    OfflineModelPack.senseVoice => (
+      'i18n.sensevoice_download_confirm_title',
+      'i18n.sensevoice_download_confirm_body',
+    ),
+    OfflineModelPack.qwen => (
+      'i18n.qwen_download_confirm_title',
+      'i18n.qwen_download_confirm_body',
+    ),
+    OfflineModelPack.speakers => (
+      'i18n.offline_model_speakers_download_title',
+      'i18n.offline_model_speakers_download_body',
+    ),
+  };
+
   Future<void> _pauseOfflineModelDownload(OfflineModelPack pack) async {
     await SystemVoice.cancelOfflineModelDownload(pack);
     await _load();
@@ -318,10 +347,13 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
         setState(() => _downloadingModels[pack] = progress);
       }
 
-      if (pack == OfflineModelPack.qwen) {
-        await SystemVoice.prepareQwen(onProgress: onProgress);
-      } else {
-        await SystemVoice.prepareSpeakerModels(onProgress: onProgress);
+      switch (pack) {
+        case OfflineModelPack.senseVoice:
+          await SystemVoice.prepareSenseVoice(onProgress: onProgress);
+        case OfflineModelPack.qwen:
+          await SystemVoice.prepareQwen(onProgress: onProgress);
+        case OfflineModelPack.speakers:
+          await SystemVoice.prepareSpeakerModels(onProgress: onProgress);
       }
     } on VoiceDownloadCancelledException {
       // Partial bytes are preserved on disk for resuming later.
@@ -337,7 +369,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
 
   Future<void> _handleOfflineModelTap(OfflineModelPack pack) async {
     if (_downloadingModels.containsKey(pack) ||
-        (pack == OfflineModelPack.qwen && _preparingAsr)) {
+        (_preparingAsr && _preparingAsrPack == pack)) {
       await _pauseOfflineModelDownload(pack);
       return;
     }
@@ -348,13 +380,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
       final action = await showAppModalPopup<String>(
         context: context,
         builder: (sheet) => CupertinoActionSheet(
-          title: Text(
-            T(
-              pack == OfflineModelPack.qwen
-                  ? 'i18n.offline_model_qwen_title'
-                  : 'i18n.offline_model_speakers_title',
-            ),
-          ),
+          title: Text(T(_packTitleKey(pack))),
           message: Text(
             F('i18n.offline_model_partial_size', [
               formatOfflineModelBytes(status.partialBytes),
@@ -391,23 +417,12 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
       return;
     }
     if (!status.installed) {
+      final (titleKey, bodyKey) = _confirmKeys(pack);
       final confirmed = await showCupertinoDialog<bool>(
         context: context,
         builder: (dialog) => CupertinoAlertDialog(
-          title: Text(
-            T(
-              pack == OfflineModelPack.qwen
-                  ? 'i18n.qwen_download_confirm_title'
-                  : 'i18n.offline_model_speakers_download_title',
-            ),
-          ),
-          content: Text(
-            T(
-              pack == OfflineModelPack.qwen
-                  ? 'i18n.qwen_download_confirm_body'
-                  : 'i18n.offline_model_speakers_download_body',
-            ),
-          ),
+          title: Text(T(titleKey)),
+          content: Text(T(bodyKey)),
           actions: [
             CupertinoDialogAction(
               onPressed: () => Navigator.pop(dialog, false),
@@ -426,11 +441,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
       return;
     }
 
-    final title = T(
-      pack == OfflineModelPack.qwen
-          ? 'i18n.offline_model_qwen_title'
-          : 'i18n.offline_model_speakers_title',
-    );
+    final title = T(_packTitleKey(pack));
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       builder: (dialog) => CupertinoAlertDialog(
@@ -458,9 +469,19 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     try {
       await SystemVoice.deleteOfflineModel(pack);
       if (pack == OfflineModelPack.qwen && _asrId == qwenVoiceId) {
+        final hasSenseVoice =
+            _modelStatuses[OfflineModelPack.senseVoice]?.installed == true;
         await ChatStore.instance.saveTranscriptionSelection(
-          senseVoiceId,
-          phoneLocal: true,
+          hasSenseVoice ? senseVoiceId : systemVoiceId,
+          phoneLocal: hasSenseVoice,
+        );
+      } else if (pack == OfflineModelPack.senseVoice &&
+          _asrId == senseVoiceId) {
+        final hasQwen =
+            _modelStatuses[OfflineModelPack.qwen]?.installed == true;
+        await ChatStore.instance.saveTranscriptionSelection(
+          hasQwen ? qwenVoiceId : systemVoiceId,
+          phoneLocal: hasQwen,
         );
       }
     } on VoiceException catch (error) {
@@ -483,11 +504,13 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     final subtitle = downloading
         ? (progress != null
               ? formatOfflineModelProgress(progress)
-              : T(
-                  pack == OfflineModelPack.qwen
-                      ? 'i18n.qwen_local_preparing'
-                      : 'i18n.quick_speaker_transcript_running',
-                ))
+              : T(switch (pack) {
+                  OfflineModelPack.senseVoice =>
+                    'i18n.sensevoice_local_preparing',
+                  OfflineModelPack.qwen => 'i18n.qwen_local_preparing',
+                  OfflineModelPack.speakers =>
+                    'i18n.quick_speaker_transcript_running',
+                }))
         : status.installed
         ? F('i18n.offline_model_installed_size', [
             formatOfflineModelBytes(status.bytes),
@@ -558,7 +581,12 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
               IosRow(
                 title: T('i18n.transcription_service'),
                 subtitle: _preparingAsr
-                    ? (_preparingAsrProgress ?? T('i18n.qwen_local_preparing'))
+                    ? (_preparingAsrProgress ??
+                          T(
+                            _preparingAsrPack == OfflineModelPack.senseVoice
+                                ? 'i18n.sensevoice_local_preparing'
+                                : 'i18n.qwen_local_preparing',
+                          ))
                     : _name(_asrId),
                 leading: Icon(CupertinoIcons.mic, color: IosColors.blue),
                 trailing: _preparingAsr
@@ -605,6 +633,12 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
               title: T('i18n.offline_speech_models'),
               footer: T('i18n.offline_speech_models_hint'),
               children: [
+                ..._offlineModelRows(
+                  OfflineModelPack.senseVoice,
+                  titleKey: 'i18n.offline_model_sensevoice_title',
+                  approxSize: '228 MB',
+                  icon: CupertinoIcons.waveform,
+                ),
                 ..._offlineModelRows(
                   OfflineModelPack.qwen,
                   titleKey: 'i18n.offline_model_qwen_title',

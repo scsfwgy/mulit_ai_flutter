@@ -69,6 +69,9 @@ class _QuickRecordingTranscriptScreenState
       final missing = <String>[
         if (statuses[OfflineModelPack.speakers]?.installed != true)
           T('i18n.offline_model_speakers_title'),
+        if (selected == RecordingSpeakerModel.senseVoice &&
+            statuses[OfflineModelPack.senseVoice]?.installed != true)
+          T('i18n.offline_model_sensevoice_title'),
         if (selected == RecordingSpeakerModel.qwen &&
             statuses[OfflineModelPack.qwen]?.installed != true)
           T('i18n.offline_model_qwen_title'),

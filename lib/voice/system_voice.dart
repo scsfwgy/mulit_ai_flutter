@@ -3,6 +3,7 @@ import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 
 enum OfflineModelPack {
+  senseVoice('sensevoice'),
   qwen('qwen'),
   speakers('speakers');
 
@@ -95,11 +96,11 @@ String formatOfflineModelBytes(int bytes) {
 }
 
 String formatOfflineModelProgress(OfflineModelProgress progress) {
-  final name = T(
-    progress.pack == OfflineModelPack.qwen.id
-        ? 'i18n.offline_model_pack_qwen'
-        : 'i18n.offline_model_pack_speakers',
-  );
+  final name = T(switch (progress.pack) {
+    'sensevoice' => 'i18n.offline_model_pack_sensevoice',
+    'qwen' => 'i18n.offline_model_pack_qwen',
+    _ => 'i18n.offline_model_pack_speakers',
+  });
   if (progress.verifying) {
     return F('i18n.offline_model_verifying', [
       name,
@@ -273,6 +274,14 @@ class SystemVoice {
       });
     } catch (_) {}
   }
+
+  static Future<void> prepareSenseVoice({
+    void Function(OfflineModelProgress progress)? onProgress,
+  }) => _preparePack(
+    'prepareSenseVoice',
+    OfflineModelPack.senseVoice,
+    onProgress: onProgress,
+  );
 
   static Future<void> prepareQwen({
     void Function(OfflineModelProgress progress)? onProgress,

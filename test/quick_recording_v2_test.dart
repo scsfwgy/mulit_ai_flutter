@@ -810,6 +810,7 @@ void main() {
       final messenger = tester.binding.defaultBinaryMessenger;
       String? copied;
       var speakersInstalled = false;
+      var senseVoiceInstalled = false;
       final voiceCalls = <String>[];
       var speakerTranscribeCalls = 0;
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -822,6 +823,11 @@ void main() {
         voiceCalls.add(call.method);
         if (call.method == 'offlineModelStatuses') {
           return {
+            'sensevoice': {
+              'installed': senseVoiceInstalled,
+              'bytes': senseVoiceInstalled ? 228 * 1024 * 1024 : 0,
+              'partialBytes': 0,
+            },
             'qwen': {'installed': false, 'bytes': 0, 'partialBytes': 0},
             'speakers': {
               'installed': speakersInstalled,
@@ -896,6 +902,15 @@ void main() {
       await tester.pumpAndSettle();
 
       speakersInstalled = true;
+      await tester.tap(find.text(T('i18n.quick_speaker_transcript')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(T('i18n.sensevoice_local')));
+      await tester.pumpAndSettle();
+      expect(find.text(T('i18n.offline_model_required_title')), findsOneWidget);
+      await tester.tap(find.text(T('i18n.cancel')));
+      await tester.pumpAndSettle();
+
+      senseVoiceInstalled = true;
       await tester.tap(find.text(T('i18n.quick_speaker_transcript')));
       await tester.pumpAndSettle();
       await tester.tap(find.text(T('i18n.sensevoice_local')));

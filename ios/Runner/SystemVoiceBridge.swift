@@ -85,9 +85,11 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
         case "isQwenInstalled":
           result((try? OfflineSpeechModels.installed(.qwen)) != nil)
         case "offlineModelStatuses":
+          let senseVoice = OfflineSpeechModels.status(.senseVoice)
           let qwen = OfflineSpeechModels.status(.qwen)
           let speakers = OfflineSpeechModels.status(.speakers)
           result([
+            "sensevoice": ["installed": senseVoice.installed, "bytes": senseVoice.bytes, "partialBytes": senseVoice.partialBytes],
             "qwen": ["installed": qwen.installed, "bytes": qwen.bytes, "partialBytes": qwen.partialBytes],
             "speakers": ["installed": speakers.installed, "bytes": speakers.bytes, "partialBytes": speakers.partialBytes],
           ])
@@ -96,6 +98,7 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
                 let pack = OfflineSpeechModels.Pack(rawValue: raw) else {
             result(self.makeError("offline_model_delete")); return
           }
+          if pack == .senseVoice { SenseVoiceRecognizer.shared.unloadIfLoaded(.senseVoice) }
           if pack == .qwen { SenseVoiceRecognizer.shared.unloadIfLoaded(.qwen) }
           Task { @MainActor in
             do {
@@ -114,8 +117,12 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
             await OfflineSpeechModels.shared.cancelDownload(pack)
             result(nil)
           }
-        case "prepareQwen", "prepareSpeakerModels":
-          let pack: OfflineSpeechModels.Pack = call.method == "prepareQwen" ? .qwen : .speakers
+        case "prepareSenseVoice", "prepareQwen", "prepareSpeakerModels":
+          let pack: OfflineSpeechModels.Pack = switch call.method {
+          case "prepareSenseVoice": .senseVoice
+          case "prepareQwen": .qwen
+          default: .speakers
+          }
           Task { @MainActor in
             do {
               try await OfflineSpeechModels.shared.prepare(pack)

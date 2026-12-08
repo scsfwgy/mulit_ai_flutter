@@ -1424,6 +1424,18 @@ class _QuickRecordingDetailScreenState
     },
   );
 
+  Future<void> _retryTranscript(String id) async {
+    final statuses = await SystemVoice.offlineModelStatuses();
+    if (!mounted) return;
+    if (statuses[OfflineModelPack.senseVoice]?.installed != true) {
+      await promptOfflineModelVoiceSettings(context, [
+        T('i18n.offline_model_sensevoice_title'),
+      ]);
+      return;
+    }
+    widget.library.retry(id);
+  }
+
   Widget _body(QuickRecording recording) {
     final activeVersion = _effectiveVersion(recording);
     final timeline = buildQuickRecordingTimeline(recording);
@@ -1467,7 +1479,7 @@ class _QuickRecordingDetailScreenState
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Builder(
-                      builder: (context) {
+                      builder: (_) {
                         final isRecording =
                             recording.phase == QuickRecordingPhase.recording;
                         return IosSection(
@@ -1495,7 +1507,7 @@ class _QuickRecordingDetailScreenState
                             if (retry)
                               IosRow(
                                 title: T('i18n.quick_recording_retry_transcript'),
-                                onTap: () => widget.library.retry(recording.id),
+                                onTap: () => _retryTranscript(recording.id),
                               ),
                           ],
                         );

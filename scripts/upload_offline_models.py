@@ -23,6 +23,12 @@ QWEN_UPSTREAM = (
     "resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/"
 )
 QWEN_PREFIX = "ai-link/models/qwen3-asr-0.6b-int8-2026-03-25/"
+SENSEVOICE_UPSTREAM = (
+    "https://huggingface.co/csukuangfj/"
+    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/"
+    "resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/"
+)
+SENSEVOICE_PREFIX = "ai-link/models/sensevoice-small-int8-2024-07-17/"
 SPEAKERS_PREFIX = "ai-link/models/speakers-v1/"
 
 
@@ -88,6 +94,18 @@ ASSETS = [
         ),
         sha256="e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
         content_type="application/octet-stream",
+    ),
+    ModelAsset(
+        key=SENSEVOICE_PREFIX + "model.int8.onnx",
+        upstream=SENSEVOICE_UPSTREAM + "model.int8.onnx",
+        sha256="c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+        content_type="application/octet-stream",
+    ),
+    ModelAsset(
+        key=SENSEVOICE_PREFIX + "tokens.txt",
+        upstream=SENSEVOICE_UPSTREAM + "tokens.txt",
+        sha256="f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+        content_type="text/plain; charset=utf-8",
     ),
 ]
 
@@ -355,7 +373,12 @@ def main():
     parser.add_argument("--config", type=Path, default=ROOT / "localConfig/oss_config.json")
     parser.add_argument("--cache-dir", type=Path, default=None)
     parser.add_argument("--keep-cache", action="store_true")
+    parser.add_argument("--only-prefix", default="")
     args = parser.parse_args()
+
+    selected = [a for a in ASSETS if a.key.startswith(args.only_prefix)]
+    if not selected:
+        raise ValueError(f"No offline model assets match prefix: {args.only_prefix}")
 
     config = load_oss_config(args.config)
     client = OssClient(config)
@@ -369,9 +392,9 @@ def main():
 
     try:
         verified_spots = {}
-        for index, asset in enumerate(ASSETS, start=1):
+        for index, asset in enumerate(selected, start=1):
             local_path = cache_dir / asset.key
-            print(f"[{index}/{len(ASSETS)}] Fetching {asset.key}", flush=True)
+            print(f"[{index}/{len(selected)}] Fetching {asset.key}", flush=True)
             download_upstream(asset.upstream, local_path, asset.sha256)
             size = local_path.stat().st_size
             existing = client.head(asset.key)
@@ -397,7 +420,7 @@ def main():
                     client.put_small(asset.key, local_path, headers)
 
             url = public_url(config, asset.key)
-            verify_body = asset.key.endswith(("tokenizer_config.json", "model.onnx"))
+            verify_body = asset.key.endswith(("tokenizer_config.json", "tokens.txt", "model.onnx"))
             verify_public_url(url, size, asset.sha256, verify_body=verify_body)
             verified_spots[asset.key] = (url, size)
             print(f"  OK: {url} ({size} bytes)", flush=True)

@@ -1063,6 +1063,14 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   }
 
   Future<void> _openQuickRecordings() async {
+    final statuses = await SystemVoice.offlineModelStatuses();
+    if (!mounted) return;
+    if (statuses[OfflineModelPack.senseVoice]?.installed != true) {
+      await promptOfflineModelVoiceSettings(context, [
+        T('i18n.offline_model_sensevoice_title'),
+      ]);
+      return;
+    }
     _closeTopics();
     await _pushRoute<void>(
       appPageRoute(
@@ -1380,6 +1388,25 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       return;
     }
     _recordingAsrId = await selectedPhoneAsrId(ChatStore.instance);
+    if (_recordingWithLocalAsr) {
+      final pack = _recordingAsrId == qwenVoiceId
+          ? OfflineModelPack.qwen
+          : OfflineModelPack.senseVoice;
+      final statuses = await SystemVoice.offlineModelStatuses();
+      if (statuses[pack]?.installed != true) {
+        _endVoicePress();
+        if (mounted) {
+          await promptOfflineModelVoiceSettings(context, [
+            T(
+              pack == OfflineModelPack.qwen
+                  ? 'i18n.offline_model_qwen_title'
+                  : 'i18n.offline_model_sensevoice_title',
+            ),
+          ]);
+        }
+        return;
+      }
+    }
     if (!_recordingWithLocalAsr &&
         !_recordingWithSystemVoice &&
         await _selectedVoiceService('voice_asr_id', openSettings: false) ==

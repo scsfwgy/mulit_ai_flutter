@@ -19,7 +19,6 @@ PODS:
     - Flutter
   - record_ios (2.0.0):
     - Flutter
-  - SenseVoiceSmallModel (2024.7.17)
   - share_plus (0.0.1):
     - Flutter
   - SherpaOnnxRuntime (2.0.3)
@@ -51,7 +50,6 @@ DEPENDENCIES:
   - mobile_scanner (from `.symlinks/plugins/mobile_scanner/darwin`)
   - package_info_plus (from `.symlinks/plugins/package_info_plus/ios`)
   - record_ios (from `.symlinks/plugins/record_ios/ios`)
-  - SenseVoiceSmallModel (from `SenseVoiceSmallModel.podspec`)
   - share_plus (from `.symlinks/plugins/share_plus/ios`)
   - SherpaOnnxRuntime (from `SherpaOnnxRuntime.podspec`)
   - sqflite_darwin (from `.symlinks/plugins/sqflite_darwin/darwin`)
@@ -84,8 +82,6 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/package_info_plus/ios"
   record_ios:
     :path: ".symlinks/plugins/record_ios/ios"
-  SenseVoiceSmallModel:
-    :podspec: SenseVoiceSmallModel.podspec
   share_plus:
     :path: ".symlinks/plugins/share_plus/ios"
   SherpaOnnxRuntime:
@@ -109,7 +105,6 @@ SPEC CHECKSUMS:
   mobile_scanner: 9157936403f5a0644ca3779a38ff8404c5434a93
   package_info_plus: af8e2ca6888548050f16fa2f1938db7b5a5df499
   record_ios: 390a30c7caaf8b5d0fb1cb1d2fd5064b48b4520c
-  SenseVoiceSmallModel: ceadd12e4d7d0a0b920ebe7f251fb370936a43b1
   share_plus: eccd7beb7cea61271aeed1800e8ccb2b952c0c7f
   SherpaOnnxRuntime: db43b8c0a63a5096398c7056d69d2904a452c131
   sqflite_darwin: 20b2a3a3b70e43edae938624ce550a3cbf66a3d0
@@ -120,6 +115,6 @@ SPEC CHECKSUMS:
   umeng_common_sdk: 8bbb370e906c9e4b93fee93ddc698e12ce02d235
   url_launcher_ios: 7a95fa5b60cc718a708b8f2966718e93db0cef1b
 
-PODFILE CHECKSUM: 4c257fa03c6a6288fee70a2d73bafb9ddc3fba3a
+PODFILE CHECKSUM: bfea9fd007978e254476562ad4905bed425c321a
 
 COCOAPODS: 1.17.0

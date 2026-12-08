@@ -5,10 +5,21 @@ actor OfflineSpeechModels {
   static let shared = OfflineSpeechModels()
 
   enum Pack: String {
-    case qwen, speakers
+    case senseVoice = "sensevoice"
+    case qwen = "qwen"
+    case speakers = "speakers"
 
     fileprivate var assets: [Asset] {
       switch self {
+      case .senseVoice:
+        let bases = [
+          "https://oss.tools24.uk/ai-link/models/sensevoice-small-int8-2024-07-17/",
+          "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/",
+        ]
+        return [
+          Asset("model.int8.onnx", bases: bases, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+          Asset("tokens.txt", bases: bases, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+        ]
       case .qwen:
         let bases = [
           "https://oss.tools24.uk/ai-link/models/qwen3-asr-0.6b-int8-2026-03-25/",
