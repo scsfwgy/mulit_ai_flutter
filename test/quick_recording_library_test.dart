@@ -15,6 +15,7 @@ const _start = 1796690000000;
 Future<void> _part(
   Directory folder,
   int index, {
+  String id = _id,
   String? text,
   String? corrected,
   String? cloud,
@@ -28,7 +29,7 @@ Future<void> _part(
   }
   await File('${folder.path}/part-$index.json').writeAsString(
     jsonEncode({
-      'id': _id,
+      'id': id,
       'index': index,
       'createdAt': _start,
       'startedAt': _start + (offsetMs >= 0 ? offsetMs : index * 25000),
@@ -68,6 +69,39 @@ void main() {
     library.dispose();
     messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, null);
     await root.delete(recursive: true);
+  });
+
+  test('recording numbers survive reload, deletion and late watch sync', () async {
+    const later = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+    const delayed = '11111111-2222-3333-4444-555555555555';
+    Future<void> saveRecording(String id, int createdAt) async {
+      final directory = await Directory('${root.path}/$id').create();
+      await _part(directory, 0, id: id, text: '测试录音');
+      await File('${directory.path}/state.json').writeAsString(
+        jsonEncode({'createdAt': createdAt, 'phase': 'finished', 'partCount': 1}),
+      );
+    }
+
+    await saveRecording(later, _start + 60000);
+    await saveRecording(_id, _start);
+    await library.refresh();
+    expect(library.recordings.map((recording) => recording.number), [2, 1]);
+
+    final reloaded = QuickRecordingLibrary(root);
+    addTearDown(reloaded.dispose);
+    messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (call) async {
+      expect(call.method, 'delete');
+      final id = call.arguments['id'] as String;
+      await Directory('${root.path}/$id').delete(recursive: true);
+      return null;
+    });
+    await reloaded.refresh();
+    expect(reloaded.byId(_id)?.number, 1);
+    await reloaded.delete(later);
+    await saveRecording(delayed, _start - 60000);
+    await reloaded.refresh();
+    expect(reloaded.recordings.map((recording) => recording.id), [_id, delayed]);
+    expect(reloaded.recordings.map((recording) => recording.number), [1, 3]);
   });
 
   test(

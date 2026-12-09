@@ -8,6 +8,12 @@ import 'package:mulit_ai_flutter/ui/ios_style.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_settings_screen.dart';
 
+String recordingTitleWithNumber(QuickRecording? recording, String title) =>
+    switch (recording?.numberLabel) {
+      final number? => '$number · $title',
+      null => title,
+    };
+
 String recordingVersionLabel(RecordingTextVersion version) =>
     T(switch (version) {
       RecordingTextVersion.local => 'i18n.quick_version_local',
@@ -195,7 +201,10 @@ class _QuickRecordingTranscriptScreenState
       return Scaffold(
         backgroundColor: IosColors.background,
         appBar: iosAppBar(
-          title: T('i18n.quick_full_transcript'),
+          title: recordingTitleWithNumber(
+            recording,
+            T('i18n.quick_full_transcript'),
+          ),
           leading: IosNavButton(
             icon: CupertinoIcons.back,
             onPressed: () => Navigator.pop(context),

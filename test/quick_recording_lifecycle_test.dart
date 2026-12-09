@@ -117,6 +117,7 @@ void main() {
       await tester.tap(find.byIcon(CupertinoIcons.back));
       await tester.pumpAndSettle();
       expect(find.byType(QuickRecordingsScreen), findsNothing);
+      expect(find.text('#1 · 本机转写 · SenseVoiceSmall'), findsOneWidget);
       expect(find.text('0/2 段'), findsOneWidget);
 
       for (var index = 0; index < 2; index++) {

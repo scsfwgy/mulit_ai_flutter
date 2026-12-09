@@ -82,6 +82,7 @@ class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
             createdAt: rec.createdAt,
             phase: rec.phase,
             expectedCount: rec.expectedCount,
+            number: rec.number,
             summary: rec.summary,
             speakerSegments: rec.speakerSegments,
             parts: [
@@ -298,7 +299,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('跳过静音'), findsOneWidget);
-      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.tap(find.text(T('i18n.quick_tools_short')));
       await tester.pumpAndSettle();
       expect(find.text('云端大模型重新转写'), findsOneWidget);
       expect(find.text('文字校正'), findsOneWidget);
@@ -500,7 +501,7 @@ void main() {
       await tester.tap(find.text('Open recording'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.tap(find.text(T('i18n.quick_tools_short')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
@@ -519,7 +520,7 @@ void main() {
       expect(uploads, 0);
 
       // Confirming uploads and switches to cloud transcript view.
-      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.tap(find.text(T('i18n.quick_tools_short')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写'));
       await tester.pumpAndSettle();
@@ -547,11 +548,11 @@ void main() {
       library.retry(_id);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('正在处理 2 项任务'), findsOneWidget);
-      await tester.tap(find.text('正在处理 2 项任务'));
+      expect(find.text('正在处理 2 项任务 · #1'), findsOneWidget);
+      await tester.tap(find.text('正在处理 2 项任务 · #1'));
       await tester.pump();
-      expect(find.text('本机转写 · SenseVoiceSmall'), findsOneWidget);
-      expect(find.text('云端转写'), findsWidgets);
+      expect(find.text('#1 · 本机转写 · SenseVoiceSmall'), findsOneWidget);
+      expect(find.text('#1 · 云端转写'), findsOneWidget);
       expect(find.text('2/3 段'), findsOneWidget);
       expect(find.text('0/1 段'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
@@ -564,7 +565,7 @@ void main() {
       await tester.tap(find.text('Open recording'));
       await tester.pumpAndSettle();
       final tools = tester.widget<CupertinoButton>(
-        find.widgetWithText(CupertinoButton, T('i18n.quick_optimize_transcript')),
+        find.widgetWithText(CupertinoButton, T('i18n.quick_tools_short')),
       );
       expect(tools.onPressed, isNull);
       await tester.tap(find.byIcon(CupertinoIcons.back));
@@ -579,7 +580,7 @@ void main() {
       expect(uploads, 1);
       expect(loaded, [2]);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      expect(find.text('本机转写 · SenseVoiceSmall'), findsOneWidget);
+      expect(find.text('#1 · 本机转写 · SenseVoiceSmall'), findsOneWidget);
       expect(find.byType(QuickRecordingDetailScreen), findsNothing);
       await tester.tap(find.text('Open recording'));
       await tester.pumpAndSettle();
@@ -605,9 +606,10 @@ void main() {
     tester.view.physicalSize = const Size(390, 900);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    QuickRecording recording(String id, int day, int hour, int duration) => QuickRecording(
+    QuickRecording recording(String id, int number, int day, int hour, int duration) => QuickRecording(
       id: id,
       createdAt: DateTime(2026, 12, day, hour),
+      number: number,
       phase: QuickRecordingPhase.finished,
       expectedCount: 1,
       parts: [
@@ -626,9 +628,9 @@ void main() {
     final library = QuickRecordingLibrary()
       ..loading = false
       ..recordings = [
-        recording('today-2', 8, 12, 45000),
-        recording('today-1', 8, 9, 35000),
-        recording('yesterday', 7, 9, 25000),
+        recording('today-2', 12, 8, 12, 45000),
+        recording('today-1', 10, 8, 9, 35000),
+        recording('yesterday', 9, 7, 9, 25000),
       ];
     addTearDown(library.dispose);
     final store = _FakeChatStore();
@@ -650,6 +652,7 @@ void main() {
     ));
     expect(find.textContaining('2 次 · 共 1:20'), findsOneWidget);
     expect(find.textContaining('1 次 · 共 0:25'), findsOneWidget);
+    expect(find.textContaining('#12 · '), findsOneWidget);
     expect(find.text('筛选日期'), findsNothing);
     await tester.tap(find.text('全部日期'));
     await tester.pumpAndSettle();
@@ -681,9 +684,12 @@ void main() {
 
     await tester.tap(find.byIcon(CupertinoIcons.waveform));
     await tester.pumpAndSettle();
+    expect(find.textContaining('#9 · 已结束'), findsOneWidget);
     expect(find.text('校验内容'), findsOneWidget);
     expect(find.text('原始内容'), findsNothing);
     expect(find.text('文字校验'), findsNothing);
+    await tester.tap(find.byTooltip(T('i18n.quick_transcript_version')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text(T('i18n.quick_compare_versions')));
     await tester.pumpAndSettle();
     expect(find.text('原始内容'), findsOneWidget);
@@ -696,7 +702,10 @@ void main() {
       const ValueKey((0, RecordingTextVersion.corrected)),
     ));
     expect(corrected.decoration, isNot(original.decoration));
-    await tester.tap(find.widgetWithText(CupertinoButton, '云端转写'));
+    await tester.tap(find.byTooltip(T('i18n.quick_transcript_version')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CupertinoActionSheetAction, '云端转写'));
+    await tester.tap(find.widgetWithText(CupertinoActionSheetAction, T('i18n.confirm')));
     await tester.pumpAndSettle();
     expect(find.text('云端转写失败'), findsNothing);
     expect(await RecordingSettings(store).visibleTranscriptVersions(), {
@@ -704,8 +713,15 @@ void main() {
       RecordingTextVersion.qwen,
       RecordingTextVersion.corrected,
     });
-    await tester.tap(find.text(T('i18n.quick_full_transcript')));
+    await tester.tap(find.byTooltip(T('i18n.quick_transcript_version')));
     await tester.pumpAndSettle();
+    await tester.tap(find.text(T('i18n.quick_exit_comparison')));
+    await tester.pumpAndSettle();
+    expect(find.text('原始内容'), findsNothing);
+    expect(find.text('校验内容'), findsOneWidget);
+    await tester.tap(find.text(T('i18n.quick_read_short')));
+    await tester.pumpAndSettle();
+    expect(find.text('#9 · ${T('i18n.quick_full_transcript')}'), findsOneWidget);
     await tester.tap(find.text('原始识别'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('复制全文'));
@@ -1145,7 +1161,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text(T('i18n.quick_compare_versions')), findsNothing);
-      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.tap(find.text(T('i18n.quick_tools_short')));
       await tester.pumpAndSettle();
       expect(find.text('Qwen 离线转写'), findsOneWidget);
       for (final key in [
@@ -1174,7 +1190,7 @@ void main() {
       await tester.pumpAndSettle();
 
       qwenInstalled = true;
-      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.tap(find.text(T('i18n.quick_tools_short')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Qwen 离线转写'));
       await tester.pumpAndSettle();
@@ -1191,6 +1207,15 @@ void main() {
       });
       expect(find.text('Qwen 离线对比文本'), findsOneWidget);
       expect(find.text('Qwen 转写'), findsOneWidget);
+      await tester.binding.setSurfaceSize(const Size(320, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpAndSettle();
+      final versionPicker = find.byTooltip(T('i18n.quick_transcript_version'));
+      final rowY = tester.getCenter(versionPicker).dy;
+      expect(tester.getCenter(find.text(T('i18n.quick_read_short'))).dy, rowY);
+      expect(tester.getCenter(find.text(T('i18n.quick_tools_short'))).dy, rowY);
+      await tester.tap(versionPicker);
+      await tester.pumpAndSettle();
       await tester.tap(find.text(T('i18n.quick_compare_versions')));
       await tester.pumpAndSettle();
       final timelineScrollable = find.descendant(
@@ -1409,7 +1434,7 @@ void main() {
       expect(find.text('说话人 2'), findsOneWidget);
       expect(find.text('好的，我看一下。'), findsOneWidget);
 
-      await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
+      await tester.tap(find.text(T('i18n.quick_tools_short')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Qwen 离线转写'));
       await tester.pumpAndSettle();

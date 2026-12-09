@@ -322,6 +322,7 @@ class QuickRecording {
     required this.phase,
     required this.expectedCount,
     required this.parts,
+    this.number,
     this.summary,
     this.speakerSegments,
   });
@@ -331,9 +332,11 @@ class QuickRecording {
   final QuickRecordingPhase phase;
   final int expectedCount;
   final List<QuickRecordingPart> parts;
+  final int? number;
   final QuickRecordingSummary? summary;
   final List<RecordingSpeakerSegment>? speakerSegments;
 
+  String? get numberLabel => number == null ? null : '#$number';
   int get durationMs => parts.fold(0, (total, part) => total + part.durationMs);
   int get timelineMs => parts.isEmpty ? 0 : parts.last.endMs;
   int get audioBytes => parts.fold(0, (total, part) => total + part.audioBytes);
@@ -420,6 +423,17 @@ class QuickRecording {
     ];
   }
 
+  QuickRecording _withNumber(int number) => QuickRecording(
+    id: id,
+    createdAt: createdAt,
+    phase: phase,
+    expectedCount: expectedCount,
+    parts: parts,
+    number: number,
+    summary: summary,
+    speakerSegments: speakerSegments,
+  );
+
   QuickRecording withAnalysis(
     int index,
     String? text,
@@ -429,6 +443,7 @@ class QuickRecording {
     createdAt: createdAt,
     phase: phase,
     expectedCount: expectedCount,
+    number: number,
     summary: summary,
     speakerSegments: speakerSegments,
     parts: [
@@ -443,6 +458,7 @@ class QuickRecording {
         createdAt: createdAt,
         phase: phase,
         expectedCount: expectedCount,
+        number: number,
         summary: summary,
         speakerSegments: segments,
         parts: parts,
@@ -458,6 +474,7 @@ class QuickRecording {
     createdAt: createdAt,
     phase: phase,
     expectedCount: expectedCount,
+    number: number,
     summary: summary,
     speakerSegments: speakerSegments,
     parts: [
@@ -529,6 +546,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
   static final shared = QuickRecordingLibrary().._observeAppLifecycle();
 
   static const channel = MethodChannel('between_models/quick_recordings');
+  static const _numberFileName = 'recording-number';
   static final _idPattern = RegExp(
     r'^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$',
   );
@@ -634,8 +652,12 @@ class QuickRecordingLibrary extends ChangeNotifier {
               if (item != null) loaded.add(item);
             }
           }
-          recordings = loaded
-            ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+          loaded.sort((a, b) {
+            final time = a.createdAt.compareTo(b.createdAt);
+            return time == 0 ? a.id.compareTo(b.id) : time;
+          });
+          await _assignRecordingNumbers(root, loaded);
+          recordings = loaded.reversed.toList();
           loadFailed = false;
         } on FileSystemException {
           loadFailed = true;
@@ -647,6 +669,50 @@ class QuickRecordingLibrary extends ChangeNotifier {
       _refreshing = false;
     }
     if (_opened) _transcribeNext();
+  }
+
+  Future<void> _assignRecordingNumbers(
+    Directory root,
+    List<QuickRecording> loaded,
+  ) async {
+    final unnumbered = [
+      for (final (index, recording) in loaded.indexed)
+        if (recording.number == null &&
+            recording.durationMs >= minimumQuickRecordingDurationMs)
+          index,
+    ];
+    if (unnumbered.isEmpty) return;
+
+    try {
+      final sequence = File(p.join(root.path, 'recording-number-sequence'));
+      final last = await sequence.exists() ? await _readNumber(sequence) : 0;
+      if (last == null) return;
+      var number = last;
+      for (final recording in loaded) {
+        final assigned = recording.number;
+        if (assigned != null && assigned > number) number = assigned;
+      }
+      // Reserve the range before assigning individual numbers so a restart cannot reuse them.
+      await _writeTextAtomically(
+        sequence.path,
+        '${number + unnumbered.length}',
+      );
+      for (final index in unnumbered) {
+        final recording = loaded[index];
+        number++;
+        if (await _save(recording.id, _numberFileName, '$number')) {
+          loaded[index] = recording._withNumber(number);
+        }
+      }
+    } on FileSystemException catch (error) {
+      debugPrint('Could not number recordings: $error');
+    }
+  }
+
+  static Future<int?> _readNumber(File file) async {
+    final text = await _readText(file);
+    final number = text == null ? null : int.tryParse(text);
+    return number != null && number > 0 ? number : null;
   }
 
   Future<QuickRecording?> _load(Directory folder) async {
@@ -765,6 +831,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
       phase: phase,
       expectedCount: expected is int && expected > minimum ? expected : minimum,
       parts: parts,
+      number: await _readNumber(File(p.join(folder.path, _numberFileName))),
       summary: QuickRecordingSummary.fromJson(
         await _readJson(File(p.join(folder.path, 'summary.json'))),
       ),
@@ -828,7 +895,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
           final audio = recording.parts.where((part) => part.hasAudio);
           final needsText = part.transcript == null;
           final task = _reportQueueTask(
-            recording.id,
+            recording,
             needsText
                 ? AppTaskKind.localTranscription
                 : AppTaskKind.audioAnalysis,
@@ -871,7 +938,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
       }
       if (!recording.hasSpeakerSegments) {
         diarizingId = recording.id;
-        _reportQueueTask(recording.id, AppTaskKind.speakerRecognition);
+        _reportQueueTask(recording, AppTaskKind.speakerRecognition);
         notifyListeners();
         unawaited(_runDiarize(recording.id));
         return;
@@ -883,7 +950,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
             part.localSpeakers == null) {
           speakerTranscribing = (recording.id, part.index);
           _reportQueueTask(
-            recording.id,
+            recording,
             AppTaskKind.speakerRecognition,
           ).updateClips(
             recording.speakerLocalDoneCount,
@@ -898,15 +965,21 @@ class QuickRecordingLibrary extends ChangeNotifier {
   }
 
   AppTask _reportQueueTask(
-    String id,
+    QuickRecording recording,
     AppTaskKind kind, {
     String Function()? label,
   }) {
     final current = _queueTask;
-    if (_queueRecordingId == id && current?.kind == kind) return current!;
+    if (_queueRecordingId == recording.id && current?.kind == kind) {
+      return current!;
+    }
     current?.finish();
-    _queueRecordingId = id;
-    return _queueTask = AppTasks.instance.start(kind, label: label);
+    _queueRecordingId = recording.id;
+    return _queueTask = AppTasks.instance.start(
+      kind,
+      label: label,
+      subjectLabel: recording.numberLabel,
+    );
   }
 
   void _continueQueue() {
@@ -1234,17 +1307,23 @@ class QuickRecordingLibrary extends ChangeNotifier {
     final folder = Directory(p.join(root.path, id));
     final tombstone = File(p.join(root.path, 'deleted', id));
     if (await tombstone.exists() || !await folder.exists()) return false;
-    final destination = p.join(folder.path, name);
-    final temp = File('$destination.partial');
     try {
       // Only the Watch inbox can create a recording directory.
-      await temp.writeAsString(content, flush: true);
-      await temp.rename(destination);
+      await _writeTextAtomically(p.join(folder.path, name), content);
       return true;
     } on FileSystemException {
       if (await tombstone.exists() || !await folder.exists()) return false;
       rethrow;
     }
+  }
+
+  static Future<void> _writeTextAtomically(
+    String destination,
+    String content,
+  ) async {
+    final temp = File('$destination.partial');
+    await temp.writeAsString(content, flush: true);
+    await temp.rename(destination);
   }
 
   @override

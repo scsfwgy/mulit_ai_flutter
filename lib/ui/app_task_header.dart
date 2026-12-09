@@ -27,6 +27,10 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
         final active = tasks.active;
         final canExpand = active.length > 1;
         if (!canExpand) _expanded = false;
+        final subjects = canExpand && !_expanded
+            ? active.map((task) => task.subjectLabel).nonNulls.toSet()
+            : const <String>{};
+        final summary = F('i18n.app_task_running_count', [active.length]);
         return Column(
           children: [
             if (active.isNotEmpty)
@@ -56,9 +60,9 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
                                   const SizedBox(width: 7),
                                   Expanded(
                                     child: Text(
-                                      F('i18n.app_task_running_count', [
-                                        active.length,
-                                      ]),
+                                      subjects.isEmpty
+                                          ? summary
+                                          : '$summary · ${subjects.join(' / ')}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
@@ -120,7 +124,8 @@ class _TaskRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final title = task.label;
+    final subject = task.subjectLabel;
+    final title = subject == null ? task.label : '$subject · ${task.label}';
     final fraction = task.fraction;
     final status =
         task.status ??

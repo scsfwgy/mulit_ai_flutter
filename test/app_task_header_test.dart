@@ -71,10 +71,13 @@ void main() {
       final tasks = AppTasks();
       addTearDown(tasks.dispose);
       var cancels = 0;
-      final local = tasks.start(AppTaskKind.localTranscription)
-        ..updateClips(1, 3);
+      final local = tasks.start(
+        AppTaskKind.localTranscription,
+        subjectLabel: '#12',
+      )..updateClips(1, 3);
       final cloud = tasks.start(
         AppTaskKind.cloudTranscription,
+        subjectLabel: '#23',
         onCancel: () => cancels++,
       )..updateClips(0, 4);
       await tester.pumpWidget(
@@ -87,29 +90,29 @@ void main() {
       final collapsedTop = tester.getTopLeft(page).dy;
       expect(collapsedTop, 44);
       expect(find.byType(LinearProgressIndicator), findsNothing);
-      expect(find.text('正在处理 2 项任务'), findsOneWidget);
-      await tester.tap(find.text('正在处理 2 项任务'));
+      expect(find.text('正在处理 2 项任务 · #12 / #23'), findsOneWidget);
+      await tester.tap(find.text('正在处理 2 项任务 · #12 / #23'));
       await tester.pump();
       expect(tester.getTopLeft(page).dy, greaterThan(collapsedTop));
-      expect(find.text('本机转写'), findsOneWidget);
+      expect(find.text('#12 · 本机转写'), findsOneWidget);
       expect(find.text('1/3 段'), findsOneWidget);
-      expect(find.text('云端转写'), findsOneWidget);
+      expect(find.text('#23 · 云端转写'), findsOneWidget);
       expect(find.text('0/4 段'), findsOneWidget);
       expect(find.text('Cloud B'), findsNothing);
 
       await tester.tap(find.text('正在处理 2 项任务'));
       await tester.pump();
       expect(tester.getTopLeft(page).dy, collapsedTop);
-      expect(find.text('本机转写'), findsNothing);
+      expect(find.text('#12 · 本机转写'), findsNothing);
 
       final otherCloud = tasks.start(
         AppTaskKind.cloudTranscription,
         label: () => 'Cloud B',
       )..updateClips(2, 5);
       await tester.pump();
-      expect(find.text('正在处理 3 项任务'), findsOneWidget);
+      expect(find.text('正在处理 3 项任务 · #12 / #23'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNothing);
-      await tester.tap(find.text('正在处理 3 项任务'));
+      await tester.tap(find.text('正在处理 3 项任务 · #12 / #23'));
       await tester.pump();
       expect(find.text('2/5 段'), findsOneWidget);
 

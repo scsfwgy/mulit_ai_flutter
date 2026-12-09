@@ -197,6 +197,7 @@ void main() {
         expect(savedId, saved ? id : null);
         expect(await Directory('${root.path}/$id').exists(), saved);
         expect(library.byId(id)?.durationMs, saved ? duration : null);
+        expect(library.byId(id)?.number, saved ? 1 : null);
       }
     },
   );

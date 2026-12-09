@@ -250,6 +250,7 @@ class QuickRecordingJobs extends ChangeNotifier {
     job.activity = AppTasks.instance.start(
       kind,
       label: label,
+      subjectLabel: recording.numberLabel,
       onCancel: () {
         job.cancel();
         notifyListeners();

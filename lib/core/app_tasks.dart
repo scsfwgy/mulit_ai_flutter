@@ -23,10 +23,17 @@ enum AppTaskKind {
 /// In-memory activity for the app header. An instance represents one execution,
 /// so multiple operations of the same kind can run and finish independently.
 class AppTask {
-  AppTask._(this._owner, this.kind, this._label, this._onCancel);
+  AppTask._(
+    this._owner,
+    this.kind,
+    this._label,
+    this._onCancel,
+    this.subjectLabel,
+  );
 
   final AppTasks _owner;
   final AppTaskKind kind;
+  final String? subjectLabel;
   final String Function()? _label;
   VoidCallback? _onCancel;
   double? _fraction;
@@ -109,9 +116,10 @@ class AppTasks extends ChangeNotifier {
   AppTask start(
     AppTaskKind kind, {
     String Function()? label,
+    String? subjectLabel,
     VoidCallback? onCancel,
   }) {
-    final task = AppTask._(this, kind, label, onCancel);
+    final task = AppTask._(this, kind, label, onCancel, subjectLabel);
     _active.add(task);
     _changed();
     return task;
