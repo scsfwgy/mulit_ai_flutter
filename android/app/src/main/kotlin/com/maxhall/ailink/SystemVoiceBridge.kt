@@ -12,26 +12,21 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 
-internal class ScreenKeepAwakeCounter(
+internal class AppTaskScreenAwake(
     private val isCurrentlyAwake: () -> Boolean,
     private val setAwake: (Boolean) -> Unit,
 ) {
-    private var activeCount = 0
-    private var initiallyAwake = false
+    private var initiallyAwake: Boolean? = null
 
-    fun acquire() {
-        if (activeCount == 0) {
-            initiallyAwake = isCurrentlyAwake()
-            if (!initiallyAwake) setAwake(true)
-        }
-        activeCount++
-    }
-
-    fun release() {
-        if (activeCount <= 0) return
-        activeCount--
-        if (activeCount == 0 && !initiallyAwake) {
-            setAwake(false)
+    fun setEnabled(enabled: Boolean) {
+        if (enabled) {
+            val awake = isCurrentlyAwake()
+            if (initiallyAwake == null) initiallyAwake = awake
+            if (!awake) setAwake(true)
+        } else {
+            val previous = initiallyAwake ?: return
+            initiallyAwake = null
+            if (isCurrentlyAwake() != previous) setAwake(previous)
         }
     }
 }
@@ -44,14 +39,15 @@ class SystemVoiceBridge(context: Context, activity: Activity?) : MethodChannel.M
     private val models = OfflineSpeechModels.get(appContext)
     private val recognizer = OfflineSpeechRecognizer.get(appContext)
     private var channel: MethodChannel? = null
+    private var appTasksChannel: MethodChannel? = null
 
-    private val keepAwake = ScreenKeepAwakeCounter(
+    private val keepAwake = AppTaskScreenAwake(
         isCurrentlyAwake = {
             val window = activityRef.get()?.window
             window != null && (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
         },
         setAwake = { awake ->
-            val window = activityRef.get()?.window ?: return@ScreenKeepAwakeCounter
+            val window = activityRef.get()?.window ?: return@AppTaskScreenAwake
             if (awake) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
@@ -61,6 +57,19 @@ class SystemVoiceBridge(context: Context, activity: Activity?) : MethodChannel.M
     )
 
     fun attach(messenger: BinaryMessenger) {
+        appTasksChannel = MethodChannel(messenger, "between_models/app_tasks").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                val enabled = call.arguments as? Boolean
+                when {
+                    call.method != "setScreenAwake" -> result.notImplemented()
+                    enabled == null -> result.error("invalid_screen_state", null, null)
+                    else -> {
+                        keepAwake.setEnabled(enabled)
+                        result.success(null)
+                    }
+                }
+            }
+        }
         val ch = MethodChannel(messenger, "between_models/system_voice")
         channel = ch
         models.setProgressHandler { progress ->
@@ -72,6 +81,9 @@ class SystemVoiceBridge(context: Context, activity: Activity?) : MethodChannel.M
     }
 
     fun detach() {
+        keepAwake.setEnabled(false)
+        appTasksChannel?.setMethodCallHandler(null)
+        appTasksChannel = null
         models.setProgressHandler(null)
         channel?.setMethodCallHandler(null)
         channel = null
@@ -150,22 +162,16 @@ class SystemVoiceBridge(context: Context, activity: Activity?) : MethodChannel.M
                     "prepareQwen" -> OfflineSpeechModels.Pack.QWEN
                     else -> OfflineSpeechModels.Pack.SPEAKERS
                 }
-                keepAwake.acquire()
                 workerExecutor.execute {
                     try {
                         models.prepare(pack)
-                        mainHandler.post {
-                            keepAwake.release()
-                            result.success(null)
-                        }
+                        mainHandler.post { result.success(null) }
                     } catch (_: CancellationException) {
                         mainHandler.post {
-                            keepAwake.release()
                             result.error("offline_model_cancelled", "offline_model_cancelled", null)
                         }
                     } catch (_: Exception) {
                         mainHandler.post {
-                            keepAwake.release()
                             result.error("offline_model_download", "offline_model_download", null)
                         }
                     }

@@ -17,10 +17,22 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
   private var channel: FlutterMethodChannel?
   private var recognitionID: UUID?
   private var interruptionObserver: NSObjectProtocol?
-  @MainActor private var activeModelDownloads = 0
-  @MainActor private var idleTimerWasDisabled = false
+  @MainActor private var idleTimerWasDisabled: Bool?
 
   func attach(messenger: FlutterBinaryMessenger) {
+    let appTasks = FlutterMethodChannel(name: "between_models/app_tasks", binaryMessenger: messenger)
+    appTasks.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "setScreenAwake" else {
+        result(FlutterMethodNotImplemented); return
+      }
+      guard let enabled = call.arguments as? Bool else {
+        result(FlutterError(code: "invalid_screen_state", message: nil, details: nil)); return
+      }
+      DispatchQueue.main.async {
+        self?.setAppTaskScreenAwake(enabled)
+        result(nil)
+      }
+    }
     synthesizer.delegate = self
     if interruptionObserver == nil {
       interruptionObserver = NotificationCenter.default.addObserver(
@@ -131,9 +143,7 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
           }
           Task { @MainActor in
             do {
-              try await self.withOfflineDownloadAwake {
-                try await OfflineSpeechModels.shared.prepare(pack)
-              }
+              try await OfflineSpeechModels.shared.prepare(pack)
               result(nil)
             } catch is CancellationError {
               result(self.makeError("offline_model_cancelled"))
@@ -186,20 +196,17 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   @MainActor
-  func withOfflineDownloadAwake(_ operation: () async throws -> Void) async rethrows {
+  func setAppTaskScreenAwake(_ enabled: Bool) {
     let application = UIApplication.shared
-    if activeModelDownloads == 0 {
-      idleTimerWasDisabled = application.isIdleTimerDisabled
-      application.isIdleTimerDisabled = true
-    }
-    activeModelDownloads += 1
-    defer {
-      activeModelDownloads -= 1
-      if activeModelDownloads == 0 {
-        application.isIdleTimerDisabled = idleTimerWasDisabled
+    if enabled {
+      if idleTimerWasDisabled == nil {
+        idleTimerWasDisabled = application.isIdleTimerDisabled
       }
+      application.isIdleTimerDisabled = true
+    } else if let previous = idleTimerWasDisabled {
+      idleTimerWasDisabled = nil
+      application.isIdleTimerDisabled = previous
     }
-    try await operation()
   }
 
   private func makeError(_ code: String) -> FlutterError {

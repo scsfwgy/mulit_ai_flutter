@@ -376,7 +376,7 @@ void main() {
   });
 
   testWidgets(
-    'Cloud uploads only confirmed clips and reports progress alongside local transcription',
+    'Confirmed cloud and local transcription survive closing and reopening the detail route',
     timeout: const Timeout(Duration(seconds: 15)),
     (tester) async {
       late Directory root;
@@ -464,27 +464,40 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           builder: (_, child) => AppTaskHeader(child: child!),
-          home: QuickRecordingDetailScreen(
-            id: _id,
-            library: library,
-            summaryAccess: () async => true,
-            recordingSettings: settings,
-            cloudClientFactory: (cfg, key) => VoiceClient(
-              cfg,
-              key,
-              client: MockClient((_) async {
-                uploads++;
-                await cloudResponse.future;
-                return http.Response.bytes(
-                  utf8.encode(jsonEncode({'text': '云端新结果'})),
-                  200,
-                  headers: {'content-type': 'application/json; charset=utf-8'},
-                );
-              }),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => QuickRecordingDetailScreen(
+                      id: _id,
+                      library: library,
+                      summaryAccess: () async => true,
+                      recordingSettings: settings,
+                      cloudClientFactory: (cfg, key) => VoiceClient(
+                        cfg,
+                        key,
+                        client: MockClient((_) async {
+                          uploads++;
+                          await cloudResponse.future;
+                          return http.Response.bytes(
+                            utf8.encode(jsonEncode({'text': '云端新结果'})),
+                            200,
+                            headers: {'content-type': 'application/json; charset=utf-8'},
+                          );
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+                child: const Text('Open recording'),
+              ),
             ),
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open recording'));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text(T('i18n.quick_optimize_transcript')));
@@ -540,6 +553,20 @@ void main() {
       expect(find.text('0/1 段'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
 
+      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.pumpAndSettle();
+      expect(find.byType(QuickRecordingDetailScreen), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+
+      await tester.tap(find.text('Open recording'));
+      await tester.pumpAndSettle();
+      final tools = tester.widget<CupertinoButton>(
+        find.widgetWithText(CupertinoButton, T('i18n.quick_optimize_transcript')),
+      );
+      expect(tools.onPressed, isNull);
+      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.pumpAndSettle();
+
       cloudResponse.complete();
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -550,6 +577,9 @@ void main() {
       expect(loaded, [2]);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       expect(find.text('本机转写 · SenseVoiceSmall'), findsOneWidget);
+      expect(find.byType(QuickRecordingDetailScreen), findsNothing);
+      await tester.tap(find.text('Open recording'));
+      await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.text('云端新结果'),
         150,

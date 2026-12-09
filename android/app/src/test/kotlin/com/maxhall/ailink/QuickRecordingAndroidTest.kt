@@ -191,10 +191,10 @@ class QuickRecordingAndroidTest {
     }
 
     @Test
-    fun screenKeepAwakeCounterRefcountsCleanly() {
+    fun appTaskScreenAwakeRestoresPriorWindowState() {
         var awake = false
         val transitions = mutableListOf<Boolean>()
-        val counter = ScreenKeepAwakeCounter(
+        val screen = AppTaskScreenAwake(
             isCurrentlyAwake = { awake },
             setAwake = { next ->
                 awake = next
@@ -202,27 +202,23 @@ class QuickRecordingAndroidTest {
             },
         )
 
-        counter.acquire()
-        counter.acquire()
-        assertEquals(listOf(true), transitions)
-
-        counter.release()
+        screen.setEnabled(true)
+        screen.setEnabled(true)
         assertTrue(awake)
         assertEquals(listOf(true), transitions)
 
-        counter.release()
+        screen.setEnabled(false)
         assertFalse(awake)
         assertEquals(listOf(true, false), transitions)
 
-        // Extra release is a no-op
-        counter.release()
+        screen.setEnabled(false)
         assertEquals(listOf(true, false), transitions)
 
-        // Preserves pre-existing keep-awake flag set outside the downloader
+        // Preserves the flag set outside app task management.
         transitions.clear()
         awake = true
-        counter.acquire()
-        counter.release()
+        screen.setEnabled(true)
+        screen.setEnabled(false)
         assertTrue(awake)
         assertTrue(transitions.isEmpty())
     }

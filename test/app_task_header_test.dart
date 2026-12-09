@@ -1,9 +1,68 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/ui/app_task_header.dart';
 
 void main() {
+  testWidgets(
+    'the app keeps the screen awake until the last global task actually finishes',
+    (tester) async {
+      const channel = MethodChannel('between_models/app_tasks');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Iterable<Object?> states() => calls.map((call) => call.arguments);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      final tasks = AppTasks.instance;
+      final download = tasks.start(AppTaskKind.modelDownload);
+      final local = tasks.start(AppTaskKind.localTranscription);
+      var canceled = false;
+      final cloud = tasks.start(
+        AppTaskKind.cloudTranscription,
+        onCancel: () => canceled = true,
+      );
+      addTearDown(() {
+        download.finish();
+        local.finish();
+        cloud.finish();
+      });
+      await tester.pump();
+      expect(states(), [true]);
+
+      download.finish();
+      local.updateClips(1, 2);
+      await tester.pump();
+      expect(states(), [true]);
+      local.finish();
+      cloud.cancel();
+      await tester.pump();
+      expect(canceled, isTrue);
+      expect(states(), [true]);
+      cloud.finish();
+      await tester.pump();
+      expect(states(), [true, false]);
+
+      final summary = tasks.start(AppTaskKind.recordingSummary);
+      addTearDown(summary.finish);
+      await tester.pump();
+      expect(states(), [true, false, true]);
+      summary.finish();
+      await tester.pump();
+      expect(states(), [true, false, true, false]);
+      expect(calls.map((call) => call.method), everyElement('setScreenAwake'));
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   testWidgets(
     'previews two tasks and keeps overlapping instances independent',
     (tester) async {

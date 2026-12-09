@@ -12,6 +12,7 @@ import 'package:mulit_ai_flutter/core/storefront_policy.dart';
 import 'package:mulit_ai_flutter/chat/chat_home.dart';
 import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/core/app_preferences.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/core/sqlite_desktop.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/settings/startup_screen.dart';
@@ -69,6 +70,8 @@ Future<void> main() async {
   // 若此时资源还没载入，页面会先显示裸 key（减少动画时尤其明显）。
   await AppPreferences.instance.loadLocalization();
   await StorefrontPolicy.instance.refresh();
+  AppTasks.instance.syncScreenAwake();
+  AppLifecycleListener(onResume: AppTasks.instance.syncScreenAwake);
   runApp(const ModelChatApp());
 }
 

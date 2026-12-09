@@ -1,0 +1,299 @@
+import 'package:flutter/foundation.dart';
+import 'package:mulit_ai_flutter/api/api_client.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
+import 'package:mulit_ai_flutter/core/data.dart';
+import 'package:mulit_ai_flutter/i18n/strings.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
+import 'package:mulit_ai_flutter/voice/system_voice.dart';
+import 'package:mulit_ai_flutter/voice/voice_client.dart';
+import 'package:mulit_ai_flutter/voice/voice_selection.dart';
+
+class RecordingJobResult {
+  const RecordingJobResult({
+    this.version,
+    this.error,
+    this.showSettings = false,
+  });
+
+  final RecordingTextVersion? version;
+  final String? error;
+  final bool showSettings;
+}
+
+/// Owns confirmed operations for the lifetime of the recording library.
+class QuickRecordingJobs extends ChangeNotifier {
+  QuickRecordingJobs._(this._library) {
+    _library.addListener(_recordingsChanged);
+  }
+
+  static final _instances = Expando<QuickRecordingJobs>();
+  static QuickRecordingJobs of(QuickRecordingLibrary library) =>
+      _instances[library] ??= QuickRecordingJobs._(library);
+
+  final QuickRecordingLibrary _library;
+  final _running = <String, _RecordingOperation>{};
+  final _results = <String, RecordingJobResult>{};
+
+  AppTask? activeFor(String id) => _running[id]?.activity;
+  RecordingJobResult? resultFor(String id) => _results[id];
+
+  void dismissError(String id) {
+    if (_results[id]?.error != null) _results.remove(id);
+  }
+
+  void _recordingsChanged() {
+    for (final MapEntry(:key, :value) in _running.entries) {
+      final recording = _library.byId(key);
+      if (recording == null || (value.needsAudio && !recording.hasAudio)) {
+        value.activity.cancel();
+      }
+    }
+    _results.removeWhere((id, _) => _library.byId(id) == null);
+  }
+
+  Future<void> summarize({
+    required QuickRecording recording,
+    required RecordingTextVersion version,
+    required List<QuickRecordingPart> parts,
+    required ProviderConfig provider,
+    required String model,
+    required String apiKey,
+  }) => _run(
+    recording.id,
+    AppTaskKind.recordingSummary,
+    failureKey: 'i18n.quick_recording_summary_failed',
+    work: (job) async {
+      final start = parts.first.offsetMs;
+      final end = parts.last.endMs;
+      final transcript = parts
+          .map(
+            (part) =>
+                '[${formatRecordingDuration(part.offsetMs)}] ${part.textForSummary(version)!.trim()}',
+          )
+          .join('\n');
+      final text = await summarizeQuickRecording(
+        transcript: transcript,
+        provider: provider,
+        model: model,
+        apiKey: apiKey,
+        canceled: () => job.canceled,
+        clientChanged: (client) => job.modelClient = client,
+      );
+      if (job.canceled) return;
+      await _library.saveSummary(
+        recording.id,
+        QuickRecordingSummary(
+          text,
+          model,
+          start,
+          end,
+          version: version,
+          fingerprint: quickRecordingSummaryFingerprint(
+            recording,
+            start,
+            end,
+            version,
+          ),
+        ),
+      );
+    },
+  );
+
+  Future<void> correct({
+    required String id,
+    required List<QuickRecordingPart> parts,
+    required ProviderConfig provider,
+    required String model,
+    required String apiKey,
+  }) => _run(
+    id,
+    AppTaskKind.transcriptCorrection,
+    version: RecordingTextVersion.corrected,
+    failureKey: 'i18n.quick_correction_failed',
+    modelErrorSettings: true,
+    work: (job) => correctQuickRecording(
+      parts: parts,
+      provider: provider,
+      model: model,
+      apiKey: apiKey,
+      canceled: () => job.canceled,
+      clientChanged: (client) => job.modelClient = client,
+      save: (batch) =>
+          _library.saveEdition(id, RecordingTextVersion.corrected, batch),
+      onProgress: job.activity.updateClips,
+    ),
+  );
+
+  Future<void> cloudTranscribe({
+    required String id,
+    required List<QuickRecordingPart> parts,
+    required VoiceProviderConfig voice,
+    required String apiKey,
+    VoiceClient Function(VoiceProviderConfig, String)? clientFactory,
+  }) => _run(
+    id,
+    AppTaskKind.cloudTranscription,
+    version: RecordingTextVersion.cloud,
+    failureKey: 'i18n.quick_cloud_failed',
+    needsAudio: true,
+    work: (job) => cloudTranscribeQuickRecording(
+      parts: parts,
+      voice: voice,
+      apiKey: apiKey,
+      loadPcm: (index) => _library.audioSamples(id, index),
+      canceled: () => job.canceled,
+      clientChanged: (client) => job.voiceClient = client,
+      onProgress: job.activity.updateClips,
+      save: (batch) =>
+          _library.saveEdition(id, RecordingTextVersion.cloud, batch),
+      saveFailure: (index) => _library.saveCloudFailure(id, index),
+      clientFactory: clientFactory,
+    ),
+  );
+
+  Future<void> qwenTranscribe({
+    required QuickRecording recording,
+    required List<QuickRecordingPart> parts,
+    required Future<bool> Function() autoIdentifySpeakers,
+  }) => _run(
+    recording.id,
+    AppTaskKind.localTranscription,
+    version: RecordingTextVersion.qwen,
+    failureKey: 'i18n.quick_qwen_failed',
+    needsAudio: true,
+    label: () => T('i18n.quick_qwen_retranscribe'),
+    work: (job) async {
+      final id = recording.id;
+      if (recording.canTranscribeSpeakers && !recording.hasSpeakerSegments) {
+        final statuses = await SystemVoice.offlineModelStatuses();
+        var autoSpeakers = true;
+        try {
+          autoSpeakers = await autoIdentifySpeakers();
+        } catch (_) {}
+        if (job.canceled) return;
+        if (statuses[OfflineModelPack.speakers]?.installed == true &&
+            autoSpeakers) {
+          job.activity.update(status: () => T('i18n.quick_speakers_analyzing'));
+          await _library.ensureSpeakerSegments(id);
+          if (job.canceled) return;
+        }
+      }
+      final current = _library.byId(id) ?? recording;
+      final indices = parts.map((part) => part.index).toSet();
+      final eligible = current.parts
+          .where(
+            (part) =>
+                indices.contains(part.index) &&
+                part.hasAudio &&
+                !part.isPureSilence,
+          )
+          .toList();
+      if (eligible.isEmpty) {
+        throw VoiceException(T('i18n.quick_cloud_no_audio'));
+      }
+      if (!current.hasSpeakerSegments) {
+        await qwenTranscribeQuickRecording(
+          parts: eligible,
+          transcribe: (index) =>
+              _library.transcribeClip(id, index, model: qwenVoiceId),
+          canceled: () => job.canceled,
+          onProgress: job.activity.updateClips,
+          save: (batch) =>
+              _library.saveEdition(id, RecordingTextVersion.qwen, batch),
+        );
+        return;
+      }
+      var done = 0;
+      job.activity.updateClips(done, eligible.length);
+      for (final part in eligible) {
+        if (job.canceled) return;
+        final segments = current.speakerSegmentsForPart(part.index);
+        final turns = segments.isEmpty
+            ? const <RecordingSpeakerTurn>[]
+            : await _library.transcribeClipSegments(
+                id,
+                part.index,
+                segments: segments,
+                model: qwenVoiceId,
+              );
+        if (job.canceled) return;
+        await _library.saveSpeakerTurns(
+          id,
+          RecordingTextVersion.qwen,
+          part.index,
+          turns ?? const [],
+        );
+        job.activity.updateClips(++done, eligible.length);
+      }
+    },
+  );
+
+  Future<void> _run(
+    String id,
+    AppTaskKind kind, {
+    required Future<void> Function(_RecordingOperation) work,
+    required String failureKey,
+    RecordingTextVersion? version,
+    String Function()? label,
+    bool needsAudio = false,
+    bool modelErrorSettings = false,
+  }) async {
+    final recording = _library.byId(id);
+    if (_running.containsKey(id) ||
+        recording == null ||
+        (needsAudio && !recording.hasAudio)) {
+      return;
+    }
+    final job = _RecordingOperation(needsAudio: needsAudio);
+    job.activity = AppTasks.instance.start(
+      kind,
+      label: label,
+      onCancel: () {
+        job.cancel();
+        notifyListeners();
+      },
+    );
+    _running[id] = job;
+    _results.remove(id);
+    notifyListeners();
+    RecordingJobResult? result;
+    try {
+      await work(job);
+      if (version != null) result = RecordingJobResult(version: version);
+    } on VoiceException catch (error) {
+      result = RecordingJobResult(error: error.message);
+    } on ApiException catch (error) {
+      result = RecordingJobResult(
+        error: error.message,
+        showSettings: modelErrorSettings,
+      );
+    } on Exception {
+      result = RecordingJobResult(error: T(failureKey));
+    } finally {
+      job.activity.finish();
+      _running.remove(id);
+      if (!job.canceled && result != null && _library.byId(id) != null) {
+        _results[id] = result;
+      }
+      notifyListeners();
+    }
+  }
+}
+
+class _RecordingOperation {
+  _RecordingOperation({required this.needsAudio});
+
+  final bool needsAudio;
+  late final AppTask activity;
+  bool canceled = false;
+  ModelApiClient? modelClient;
+  VoiceClient? voiceClient;
+
+  void cancel() {
+    canceled = true;
+    modelClient?.cancel();
+    voiceClient?.close();
+  }
+}

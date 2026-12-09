@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 
 enum AppTaskKind {
@@ -71,13 +72,39 @@ class AppTask {
 }
 
 class AppTasks extends ChangeNotifier {
-  static final instance = AppTasks();
+  AppTasks() : _controlsScreen = false;
+  AppTasks._app() : _controlsScreen = true;
+
+  static final instance = AppTasks._app();
+  static const _screenChannel = MethodChannel('between_models/app_tasks');
 
   final _active = <AppTask>{};
+  final bool _controlsScreen;
+  bool _screenAwake = false;
   bool _notificationPending = false;
   bool _disposed = false;
 
   List<AppTask> get active => List.unmodifiable(_active);
+
+  void syncScreenAwake() {
+    if (!_controlsScreen || kIsWeb) return;
+    if (defaultTargetPlatform != TargetPlatform.iOS &&
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    _screenAwake = _active.isNotEmpty;
+    unawaited(_setScreenAwake(_screenAwake));
+  }
+
+  Future<void> _setScreenAwake(bool enabled) async {
+    try {
+      await _screenChannel.invokeMethod<void>('setScreenAwake', enabled);
+    } on MissingPluginException {
+      // The platform bridge may be absent in tests or during engine teardown.
+    } on PlatformException catch (error) {
+      debugPrint('Could not update app task screen state: ${error.code}');
+    }
+  }
 
   AppTask start(
     AppTaskKind kind, {
@@ -97,7 +124,9 @@ class AppTasks extends ChangeNotifier {
     _notificationPending = true;
     scheduleMicrotask(() {
       _notificationPending = false;
-      if (!_disposed) notifyListeners();
+      if (_disposed) return;
+      if (_screenAwake != _active.isNotEmpty) syncScreenAwake();
+      notifyListeners();
     });
   }
 
@@ -105,6 +134,7 @@ class AppTasks extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _active.clear();
+    if (_screenAwake) syncScreenAwake();
     super.dispose();
   }
 }

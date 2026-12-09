@@ -6,31 +6,23 @@ import UIKit
 
 final class RunnerTests: XCTestCase {
   @MainActor
-  func testOfflineDownloadsRestoreIdleTimerAfterLastTask() async {
+  func testAppTasksRestorePriorIdleTimerState() {
     let bridge = SystemVoiceBridge()
     let application = UIApplication.shared
     let initial = application.isIdleTimerDisabled
     defer { application.isIdleTimerDisabled = initial }
     application.isIdleTimerDisabled = false
 
-    await bridge.withOfflineDownloadAwake {
-      XCTAssertTrue(application.isIdleTimerDisabled)
-      do {
-        try await bridge.withOfflineDownloadAwake {
-          XCTAssertTrue(application.isIdleTimerDisabled)
-          throw CancellationError()
-        }
-        XCTFail("Expected cancellation")
-      } catch is CancellationError {
-        XCTAssertTrue(application.isIdleTimerDisabled)
-      } catch {
-        XCTFail("Unexpected error: \(error)")
-      }
-    }
+    bridge.setAppTaskScreenAwake(true)
+    bridge.setAppTaskScreenAwake(true)
+    XCTAssertTrue(application.isIdleTimerDisabled)
+    bridge.setAppTaskScreenAwake(false)
+    bridge.setAppTaskScreenAwake(false)
     XCTAssertFalse(application.isIdleTimerDisabled)
 
     application.isIdleTimerDisabled = true
-    await bridge.withOfflineDownloadAwake {}
+    bridge.setAppTaskScreenAwake(true)
+    bridge.setAppTaskScreenAwake(false)
     XCTAssertTrue(application.isIdleTimerDisabled)
   }
 

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -523,11 +524,14 @@ class QuickRecordingSummary {
 class QuickRecordingLibrary extends ChangeNotifier {
   QuickRecordingLibrary([this._root]);
 
+  static final shared = QuickRecordingLibrary().._observeAppLifecycle();
+
   static const channel = MethodChannel('between_models/quick_recordings');
   static final _idPattern = RegExp(
     r'^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$',
   );
   Directory? _root;
+  AppLifecycleListener? _lifecycle;
   List<QuickRecording> recordings = const [];
   bool loading = true;
   bool loadFailed = false;
@@ -580,11 +584,18 @@ class QuickRecordingLibrary extends ChangeNotifier {
   }
 
   void open() {
+    if (_opened || _disposed) return;
     _opened = true;
     channel.setMethodCallHandler((call) async {
       if (call.method == 'changed') await refresh();
     });
     unawaited(refresh());
+  }
+
+  void _observeAppLifecycle() {
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) => setForeground(state == AppLifecycleState.resumed),
+    );
   }
 
   void setForeground(bool value) {
@@ -1208,6 +1219,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _lifecycle?.dispose();
     _queueTask?.finish();
     if (_opened) channel.setMethodCallHandler(null);
     super.dispose();
