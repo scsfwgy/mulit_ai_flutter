@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -83,6 +82,8 @@ class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
             phase: rec.phase,
             expectedCount: rec.expectedCount,
             number: rec.number,
+            automaticAsr: rec.automaticAsr,
+            asrOverride: rec.asrOverride,
             summary: rec.summary,
             speakerSegments: rec.speakerSegments,
             parts: [
@@ -106,6 +107,11 @@ class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
                         ? parts[part.index]
                         : part.cloud,
                     cloudFailed: version != RecordingTextVersion.cloud && part.cloudFailed,
+                    cloudEditions: {
+                      ...part.cloudEditions,
+                      if (version.isCloudModel)
+                        version: (text: parts[part.index], failed: false),
+                    },
                     audioBytes: part.audioBytes,
                     activity: part.activity,
                     localSpeakers: part.localSpeakers,
@@ -122,9 +128,38 @@ class _TestQuickRecordingLibrary extends QuickRecordingLibrary {
   }
 }
 
+Future<void> _selectRecordingAsr(
+  WidgetTester tester,
+  String label, {
+  bool cloud = false,
+}) async {
+  await tester.tap(find.text(T('i18n.quick_tab_asr_operations')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(T('i18n.quick_recording_asr')));
+  await tester.pumpAndSettle();
+  final option = find.widgetWithText(
+    CupertinoActionSheetAction,
+    F(cloud ? 'i18n.quick_asr_cloud_option' : 'i18n.quick_asr_local_option', [label]),
+  );
+  await tester.tap(option);
+  await tester.pumpAndSettle();
+  final action = find.text(F('i18n.quick_asr_action', [label]));
+  for (var attempt = 0; attempt < 40 && action.evaluate().isEmpty; attempt++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+    await tester.pump();
+  }
+  expect(action, findsOneWidget);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(useSqflitePluginFactory);
+  setUp(() {
+    const record = MethodChannel('com.llfbandit.record/messages');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(record, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(record, null));
+  });
 
   test('RecordingSettings falls back to chat model and persists overrides', () async {
     final store = _FakeChatStore()
@@ -294,18 +329,26 @@ void main() {
 
       expect(find.textContaining('2.0 KB'), findsOneWidget);
       expect(find.byIcon(CupertinoIcons.gear), findsOneWidget);
+      final defaultPicker = find.byTooltip(T('i18n.quick_default_asr'));
+      await tester.tap(defaultPicker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(
+        CupertinoActionSheetAction,
+        F('i18n.quick_asr_local_option', ['Qwen']),
+      ));
+      await tester.pumpAndSettle();
+      expect(settings.asrDefaults().then((items) => items.last.model), completion(RecordingTextVersion.qwen));
+      expect(library.byId(_id)?.preferredAsr, RecordingTextVersion.local);
 
       await tester.tap(find.byIcon(CupertinoIcons.waveform));
       await tester.pumpAndSettle();
 
       expect(find.text('跳过静音'), findsOneWidget);
-      await tester.tap(find.text(T('i18n.quick_tools_short')));
-      await tester.pumpAndSettle();
-      expect(find.text('云端大模型重新转写'), findsOneWidget);
+      await _selectRecordingAsr(tester, 'Cloud ASR · whisper-1', cloud: true);
       expect(find.text('文字校正'), findsOneWidget);
 
       // Missing key stops before upload and shows guidance.
-      await tester.tap(find.text('云端大模型重新转写'));
+      await tester.tap(find.text(F('i18n.quick_asr_action', ['Cloud ASR · whisper-1'])));
       await tester.pumpAndSettle();
       expect(find.text('前往录音设置'), findsOneWidget);
 
@@ -325,7 +368,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('AI 总结模型'), findsOneWidget);
       expect(find.text('文字校正模型'), findsOneWidget);
-      expect(find.text('云端转写语音服务'), findsOneWidget);
+      expect(find.text(T('i18n.voice_services')), findsOneWidget);
     },
   );
 
@@ -501,9 +544,8 @@ void main() {
       await tester.tap(find.text('Open recording'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text(T('i18n.quick_tools_short')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('云端大模型重新转写'));
+      await _selectRecordingAsr(tester, 'Cloud ASR · whisper-1', cloud: true);
+      await tester.tap(find.text(F('i18n.quick_asr_action', ['Cloud ASR · whisper-1'])));
       await tester.pumpAndSettle();
       await tester.tap(find.text('云端大模型重新转写').last);
       await tester.pumpAndSettle();
@@ -520,9 +562,7 @@ void main() {
       expect(uploads, 0);
 
       // Confirming uploads and switches to cloud transcript view.
-      await tester.tap(find.text(T('i18n.quick_tools_short')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('云端大模型重新转写'));
+      await tester.tap(find.text(F('i18n.quick_asr_action', ['Cloud ASR · whisper-1'])));
       await tester.pumpAndSettle();
       final sliders = find.descendant(
         of: find.byType(CupertinoAlertDialog),
@@ -552,9 +592,9 @@ void main() {
       await tester.tap(find.text('正在处理 2 项任务 · #1'));
       await tester.pump();
       expect(find.text('#1 · 本机转写 · SenseVoiceSmall'), findsOneWidget);
-      expect(find.text('#1 · 云端转写'), findsOneWidget);
+      expect(find.text('#1 · Cloud ASR · whisper-1 转写'), findsOneWidget);
       expect(find.text('2/3 段'), findsOneWidget);
-      expect(find.text('0/1 段'), findsOneWidget);
+      expect(find.text('0/1 段'), findsNWidgets(2));
       expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
 
       await tester.tap(find.byIcon(CupertinoIcons.back));
@@ -564,10 +604,9 @@ void main() {
 
       await tester.tap(find.text('Open recording'));
       await tester.pumpAndSettle();
-      final tools = tester.widget<CupertinoButton>(
-        find.widgetWithText(CupertinoButton, T('i18n.quick_tools_short')),
-      );
-      expect(tools.onPressed, isNull);
+      await tester.tap(find.text(T('i18n.quick_tab_asr_operations')));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(CupertinoButton, T('i18n.cancel')), findsWidgets);
       await tester.tap(find.byIcon(CupertinoIcons.back));
       await tester.pumpAndSettle();
 
@@ -606,6 +645,8 @@ void main() {
     tester.view.physicalSize = const Size(390, 900);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
+    final doubao = RecordingTextVersion.cloudModel(providerId: 'doubao', model: 'asr', label: '豆包');
+    final cloud = RecordingTextVersion.cloudModel(providerId: 'cloud-b', model: 'asr', label: '云端 B');
     QuickRecording recording(String id, int number, int day, int hour, int duration) => QuickRecording(
       id: id,
       createdAt: DateTime(2026, 12, day, hour),
@@ -621,6 +662,10 @@ void main() {
           transcript: '原始内容',
           corrected: '校验内容',
           cloudFailed: true,
+          cloudEditions: {
+            doubao: (text: '豆包字稿', failed: false),
+            cloud: (text: '云端 B 字稿', failed: false),
+          },
           audioBytes: 1,
         ),
       ],
@@ -695,6 +740,8 @@ void main() {
     expect(find.text('原始内容'), findsOneWidget);
     expect(find.text('校验内容'), findsOneWidget);
     expect(find.text('云端转写失败'), findsOneWidget);
+    expect(find.text('豆包字稿'), findsOneWidget);
+    expect(find.text('云端 B 字稿'), findsOneWidget);
     final original = tester.widget<DecoratedBox>(find.byKey(
       const ValueKey((0, RecordingTextVersion.local)),
     ));
@@ -719,10 +766,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('原始内容'), findsNothing);
     expect(find.text('校验内容'), findsOneWidget);
-    await tester.tap(find.text(T('i18n.quick_read_short')));
+    await tester.tap(find.text(T('i18n.quick_read_continuous')));
     await tester.pumpAndSettle();
     expect(find.text('#9 · ${T('i18n.quick_full_transcript')}'), findsOneWidget);
-    await tester.tap(find.text('原始识别'));
+    await tester.tap(find.text('SenseVoiceSmall'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('复制全文'));
     await tester.pumpAndSettle();
@@ -1036,7 +1083,7 @@ void main() {
     },
   );
 
-  test('qwenTranscribeQuickRecording skips silence, saves incrementally, and honors cancel', () async {
+  test('transcribeLocalQuickRecording skips silence, saves incrementally, and honors cancel', () async {
     final parts = [
       const QuickRecordingPart(
         index: 0,
@@ -1061,7 +1108,7 @@ void main() {
     final saved = <int, String>{};
     final progress = <(int, int)>[];
 
-    await qwenTranscribeQuickRecording(
+    await transcribeLocalQuickRecording(
       parts: parts,
       transcribe: (index) async {
         called.add(index);
@@ -1161,24 +1208,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text(T('i18n.quick_compare_versions')), findsNothing);
-      await tester.tap(find.text(T('i18n.quick_tools_short')));
-      await tester.pumpAndSettle();
-      expect(find.text('Qwen 离线转写'), findsOneWidget);
-      for (final key in [
-        'i18n.quick_optimize_sheet_title',
-        'i18n.quick_qwen_retranscribe',
-        'i18n.quick_qwen_short_hint',
-      ]) {
-        final paragraph = tester.renderObject<RenderParagraph>(
-          find.descendant(
-            of: find.byType(CupertinoPopupSurface),
-            matching: find.text(T(key)),
-          ),
-        );
-        expect(paragraph.text.style?.decoration, TextDecoration.none);
-      }
-
-      await tester.tap(find.text('Qwen 离线转写'));
+      await _selectRecordingAsr(tester, 'Qwen');
+      await tester.tap(find.text(F('i18n.quick_asr_action', ['Qwen'])));
       await tester.pumpAndSettle();
       expect(find.text(T('i18n.offline_model_required_title')), findsOneWidget);
       await tester.tap(find.text(T('i18n.offline_model_go_voice_settings')));
@@ -1190,11 +1221,9 @@ void main() {
       await tester.pumpAndSettle();
 
       qwenInstalled = true;
-      await tester.tap(find.text(T('i18n.quick_tools_short')));
+      await tester.tap(find.text(F('i18n.quick_asr_action', ['Qwen'])));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Qwen 离线转写'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Qwen 离线转写').last);
+      await tester.tap(find.text(T('i18n.quick_start_asr')));
       await tester.pumpAndSettle();
 
       expect(voiceCalls, contains('isQwenInstalled'));
@@ -1212,8 +1241,10 @@ void main() {
       await tester.pumpAndSettle();
       final versionPicker = find.byTooltip(T('i18n.quick_transcript_version'));
       final rowY = tester.getCenter(versionPicker).dy;
-      expect(tester.getCenter(find.text(T('i18n.quick_read_short'))).dy, rowY);
-      expect(tester.getCenter(find.text(T('i18n.quick_tools_short'))).dy, rowY);
+      expect(tester.getCenter(find.text(T('i18n.quick_read_continuous'))).dy, rowY);
+      expect(find.text(T('i18n.quick_tab_asr_operations')), findsOneWidget);
+      expect(find.text(T('i18n.quick_read_short')), findsOneWidget);
+      expect(find.text(T('i18n.quick_recording_ai_summary')), findsOneWidget);
       await tester.tap(versionPicker);
       await tester.pumpAndSettle();
       await tester.tap(find.text(T('i18n.quick_compare_versions')));
@@ -1434,11 +1465,10 @@ void main() {
       expect(find.text('说话人 2'), findsOneWidget);
       expect(find.text('好的，我看一下。'), findsOneWidget);
 
-      await tester.tap(find.text(T('i18n.quick_tools_short')));
+      await _selectRecordingAsr(tester, 'Qwen');
+      await tester.tap(find.text(F('i18n.quick_asr_action', ['Qwen'])));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Qwen 离线转写'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Qwen 离线转写').last);
+      await tester.tap(find.text(T('i18n.quick_start_asr')));
       await tester.pump();
       for (var i = 0; i < 120; i++) {
         if (library.byId(_id)?.hasQwenSpeakers == true &&
@@ -1627,7 +1657,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Silence-only recording must not show ungenerated Qwen/Corrected chips.
+      await tester.tap(find.text(T('i18n.quick_read_short')));
+      await tester.pumpAndSettle();
+      // Silence-only recording must not show ungenerated Qwen/Corrected versions.
       expect(find.text('Qwen 转写'), findsNothing);
       expect(find.text('文字校正'), findsNothing);
       expect(find.text(T('i18n.quick_compare_versions')), findsNothing);

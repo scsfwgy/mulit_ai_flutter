@@ -4,15 +4,19 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleListener, AppLifecycleState;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_asr.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
+
+export 'package:mulit_ai_flutter/recording/quick_recording_asr.dart';
 
 enum RecordingSpeakerModel {
   senseVoice(senseVoiceId, 'i18n.sensevoice_local'),
@@ -153,8 +157,6 @@ enum QuickRecordingPhase { recording, paused, interrupted, finished }
 
 const minimumQuickRecordingDurationMs = 5000;
 
-enum RecordingTextVersion { local, qwen, corrected, cloud }
-
 class RecordingActivity {
   const RecordingActivity(this.startMs, this.endMs, this.kind);
 
@@ -175,6 +177,7 @@ class QuickRecordingPart {
     this.corrected,
     this.cloud,
     this.cloudFailed = false,
+    this.cloudEditions = const {},
     this.activity,
     this.localSpeakers,
     this.qwenSpeakers,
@@ -190,6 +193,7 @@ class QuickRecordingPart {
   final String? corrected;
   final String? cloud;
   final bool cloudFailed;
+  final Map<RecordingTextVersion, ({String? text, bool failed})> cloudEditions;
   final int audioBytes;
   final List<RecordingActivity>? activity;
   final List<RecordingSpeakerTurn>? localSpeakers;
@@ -211,9 +215,7 @@ class QuickRecordingPart {
   static final _isolatedLetter = RegExp(r'^[A-Za-z]$');
 
   String? get correctionSource {
-    if (!isPureSilence &&
-        localSpeakers != null &&
-        localSpeakers!.isNotEmpty) {
+    if (!isPureSilence && localSpeakers != null && localSpeakers!.isNotEmpty) {
       final speakerText = formatSpeakerTurnsText(localSpeakers!).trim();
       if (speakerText.isNotEmpty) return speakerText;
     }
@@ -252,7 +254,13 @@ class QuickRecordingPart {
                   ? text(RecordingTextVersion.local, useLocalFallback: false)
                   : null),
         RecordingTextVersion.cloud => cloud,
+        _ => cloudEditions[version]?.text,
       };
+
+  bool failedFor(RecordingTextVersion version) =>
+      version == RecordingTextVersion.cloud
+      ? cloudFailed
+      : cloudEditions[version]?.failed ?? false;
 
   bool hasText(RecordingTextVersion version) =>
       text(version, useLocalFallback: false)?.trim().isNotEmpty ?? false;
@@ -268,10 +276,14 @@ class QuickRecordingPart {
             : ((corrected?.isNotEmpty == true) ? corrected : localText),
       RecordingTextVersion.corrected =>
         (corrected?.isNotEmpty == true) ? corrected : localText,
-      RecordingTextVersion.cloud =>
-        (cloud?.isNotEmpty == true)
-            ? cloud
-            : ((corrected?.isNotEmpty == true) ? corrected : localText),
+      _ =>
+        (text(version)?.isNotEmpty == true)
+            ? text(version)
+            : (corrected?.isNotEmpty == true)
+            ? corrected
+            : (qwenText?.isNotEmpty == true)
+            ? qwenText
+            : localText,
     };
   }
 
@@ -288,6 +300,7 @@ class QuickRecordingPart {
     corrected: corrected,
     cloud: cloud,
     cloudFailed: cloudFailed,
+    cloudEditions: cloudEditions,
     audioBytes: audioBytes,
     activity: spans,
     localSpeakers: localSpeakers,
@@ -308,6 +321,7 @@ class QuickRecordingPart {
     corrected: corrected,
     cloud: cloud,
     cloudFailed: cloudFailed,
+    cloudEditions: cloudEditions,
     audioBytes: audioBytes,
     activity: activity,
     localSpeakers: localSpeakers ?? this.localSpeakers,
@@ -323,6 +337,8 @@ class QuickRecording {
     required this.expectedCount,
     required this.parts,
     this.number,
+    this.automaticAsr = RecordingTextVersion.local,
+    this.asrOverride,
     this.summary,
     this.speakerSegments,
   });
@@ -333,10 +349,13 @@ class QuickRecording {
   final int expectedCount;
   final List<QuickRecordingPart> parts;
   final int? number;
+  final RecordingTextVersion automaticAsr;
+  final RecordingTextVersion? asrOverride;
   final QuickRecordingSummary? summary;
   final List<RecordingSpeakerSegment>? speakerSegments;
 
   String? get numberLabel => number == null ? null : '#$number';
+  RecordingTextVersion get preferredAsr => asrOverride ?? automaticAsr;
   int get durationMs => parts.fold(0, (total, part) => total + part.durationMs);
   int get timelineMs => parts.isEmpty ? 0 : parts.last.endMs;
   int get audioBytes => parts.fold(0, (total, part) => total + part.audioBytes);
@@ -351,6 +370,19 @@ class QuickRecording {
   bool get hasCorrected =>
       parts.any((part) => part.corrected?.isNotEmpty == true);
   bool get hasCloud => parts.any((part) => part.cloud?.isNotEmpty == true);
+  List<RecordingTextVersion> get transcriptVersions => [
+    if (automaticAsr == RecordingTextVersion.local ||
+        parts.any(
+          (part) => part.transcript != null || part.localSpeakers != null,
+        ))
+      RecordingTextVersion.local,
+    if (automaticAsr == RecordingTextVersion.qwen || hasQwen)
+      RecordingTextVersion.qwen,
+    if (hasCorrected) RecordingTextVersion.corrected,
+    if (hasCloud || parts.any((part) => part.cloudFailed))
+      RecordingTextVersion.cloud,
+    ...{for (final part in parts) ...part.cloudEditions.keys},
+  ];
   int get transcribedCount =>
       parts.where((part) => part.transcript != null).length;
   int get untranscribedCount =>
@@ -373,14 +405,22 @@ class QuickRecording {
     ];
   }
 
-  int get speakerPartTotal =>
-      parts.where((part) => speakerSegmentsForPart(part.index).isNotEmpty).length;
+  int get speakerPartTotal => parts
+      .where((part) => speakerSegmentsForPart(part.index).isNotEmpty)
+      .length;
+
+  bool get speakerUsesQwen =>
+      automaticAsr == RecordingTextVersion.qwen ||
+      (automaticAsr.isCloudModel && untranscribedCount != 0);
+
+  bool hasSpeakerTurnsFor(QuickRecordingPart part) =>
+      (speakerUsesQwen ? part.qwenSpeakers : part.localSpeakers) != null;
 
   int get speakerLocalDoneCount => parts
       .where(
         (part) =>
             speakerSegmentsForPart(part.index).isNotEmpty &&
-            part.localSpeakers != null,
+            hasSpeakerTurnsFor(part),
       )
       .length;
 
@@ -393,10 +433,12 @@ class QuickRecording {
     }
     if (ids.isEmpty) {
       for (final part in parts) {
-        for (final turn in part.localSpeakers ?? const <RecordingSpeakerTurn>[]) {
+        for (final turn
+            in part.localSpeakers ?? const <RecordingSpeakerTurn>[]) {
           ids.addAll(turn.speakers);
         }
-        for (final turn in part.qwenSpeakers ?? const <RecordingSpeakerTurn>[]) {
+        for (final turn
+            in part.qwenSpeakers ?? const <RecordingSpeakerTurn>[]) {
           ids.addAll(turn.speakers);
         }
       }
@@ -406,13 +448,17 @@ class QuickRecording {
 
   bool get needsSpeakerLocalWork =>
       canTranscribeSpeakers &&
-      untranscribedCount == 0 &&
+      (speakerUsesQwen
+          ? parts.every(
+              (part) => part.qwen != null || part.qwenSpeakers != null,
+            )
+          : untranscribedCount == 0) &&
       (!hasSpeakerSegments ||
           parts.any(
             (part) =>
                 part.hasAudio &&
                 speakerSegmentsForPart(part.index).isNotEmpty &&
-                part.localSpeakers == null,
+                !hasSpeakerTurnsFor(part),
           ));
 
   List<int> get missingIndices {
@@ -430,9 +476,25 @@ class QuickRecording {
     expectedCount: expectedCount,
     parts: parts,
     number: number,
+    automaticAsr: automaticAsr,
+    asrOverride: asrOverride,
     summary: summary,
     speakerSegments: speakerSegments,
   );
+
+  QuickRecording _withAsrOverride(RecordingTextVersion? choice) =>
+      QuickRecording(
+        id: id,
+        createdAt: createdAt,
+        phase: phase,
+        expectedCount: expectedCount,
+        parts: parts,
+        number: number,
+        automaticAsr: automaticAsr,
+        asrOverride: choice,
+        summary: summary,
+        speakerSegments: speakerSegments,
+      );
 
   QuickRecording withAnalysis(
     int index,
@@ -444,6 +506,8 @@ class QuickRecording {
     phase: phase,
     expectedCount: expectedCount,
     number: number,
+    automaticAsr: automaticAsr,
+    asrOverride: asrOverride,
     summary: summary,
     speakerSegments: speakerSegments,
     parts: [
@@ -459,6 +523,8 @@ class QuickRecording {
         phase: phase,
         expectedCount: expectedCount,
         number: number,
+        automaticAsr: automaticAsr,
+        asrOverride: asrOverride,
         summary: summary,
         speakerSegments: segments,
         parts: parts,
@@ -475,6 +541,8 @@ class QuickRecording {
     phase: phase,
     expectedCount: expectedCount,
     number: number,
+    automaticAsr: automaticAsr,
+    asrOverride: asrOverride,
     summary: summary,
     speakerSegments: speakerSegments,
     parts: [
@@ -520,9 +588,7 @@ class QuickRecordingSummary {
         start,
         end,
         version:
-            RecordingTextVersion.values
-                .where((version) => version.name == value['version'])
-                .firstOrNull ??
+            RecordingTextVersion.fromJson(value['version']) ??
             RecordingTextVersion.corrected,
         fingerprint: value['fingerprint'] as String?,
       );
@@ -535,7 +601,7 @@ class QuickRecordingSummary {
     'model': model,
     'startMs': startMs,
     'endMs': endMs,
-    'version': version.name,
+    'version': version.toJson(),
     'fingerprint': fingerprint,
   };
 }
@@ -547,6 +613,9 @@ class QuickRecordingLibrary extends ChangeNotifier {
 
   static const channel = MethodChannel('between_models/quick_recordings');
   static const _numberFileName = 'recording-number';
+  static final _cloudEditionFile = RegExp(
+    r'^asr-(\d+)-(cloud-[a-f0-9]{64})\.json$',
+  );
   static final _idPattern = RegExp(
     r'^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$',
   );
@@ -561,6 +630,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
   bool _refreshing = false;
   bool _needsRefresh = false;
   bool _autoSpeakers = true;
+  final _manualLocalAsr = <(String, RecordingTextVersion)>{};
+  List<RecordingAsrDefault> _asrDefaults = const [];
   bool? _speakerModelsReady;
   bool _checkingSpeakerModels = false;
   (String, int)? transcribing;
@@ -574,6 +645,44 @@ class QuickRecordingLibrary extends ChangeNotifier {
 
   QuickRecording? byId(String id) =>
       recordings.where((recording) => recording.id == id).firstOrNull;
+
+  void setAsrDefaults(List<RecordingAsrDefault> defaults) {
+    _asrDefaults = List.of(defaults)
+      ..sort((a, b) => a.sinceMs.compareTo(b.sinceMs));
+  }
+
+  bool isAutomaticTranscribing(String id, RecordingTextVersion version) =>
+      (transcribing?.$1 == id && byId(id)?.automaticAsr == version) ||
+      (speakerTranscribing?.$1 == id &&
+          (byId(id)?.speakerUsesQwen == true
+                  ? RecordingTextVersion.qwen
+                  : RecordingTextVersion.local) ==
+              version);
+
+  bool beginManualLocalAsr(String id, RecordingTextVersion version) =>
+      !isAutomaticTranscribing(id, version) &&
+      _manualLocalAsr.add((id, version));
+
+  void endManualLocalAsr(String id, RecordingTextVersion version) {
+    _manualLocalAsr.remove((id, version));
+    if (_opened) _transcribeNext();
+  }
+
+  Future<void> setRecordingAsr(String id, RecordingTextVersion? choice) async {
+    if (choice != null && !choice.isAsrModel) return;
+    if (await _save(
+      id,
+      'asr-choice.json',
+      jsonEncode({'model': choice?.toJson()}),
+    )) {
+      recordings = [
+        for (final recording in recordings)
+          recording.id == id ? recording._withAsrOverride(choice) : recording,
+      ];
+      if (_refreshing) _needsRefresh = true;
+      if (!_disposed) notifyListeners();
+    }
+  }
 
   bool needsRetry(String id) => _failed.any((part) => part.$1 == id);
   bool needsSpeakerRetry(String id) => _speakerFailed.contains(id);
@@ -614,7 +723,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
 
   void _observeAppLifecycle() {
     _lifecycle = AppLifecycleListener(
-      onStateChange: (state) => setForeground(state == AppLifecycleState.resumed),
+      onStateChange: (state) =>
+          setForeground(state == AppLifecycleState.resumed),
     );
   }
 
@@ -730,9 +840,14 @@ class QuickRecordingLibrary extends ChangeNotifier {
     final parts = <QuickRecordingPart>[];
     final audioRemoved = await File(p.join(folder.path, 'audio-removed'))
         .exists();
-    await for (final entry in folder.list(followLinks: false)) {
-      if (entry is! File ||
-          !p.basename(entry.path).startsWith('part-') ||
+    final files = await folder
+        .list(followLinks: false)
+        .where((entry) => entry is File)
+        .cast<File>()
+        .toList();
+    final cloudEditions = await _readCloudEditions(files);
+    for (final entry in files) {
+      if (!p.basename(entry.path).startsWith('part-') ||
           p.extension(entry.path) != '.json') {
         continue;
       }
@@ -769,9 +884,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
             transcript: await _readText(
               File(p.join(folder.path, 'text-$index.txt')),
             ),
-            qwen: await _readText(
-              File(p.join(folder.path, 'qwen-$index.txt')),
-            ),
+            qwen: await _readText(File(p.join(folder.path, 'qwen-$index.txt'))),
             corrected: await _readText(
               File(p.join(folder.path, 'corrected-$index.txt')),
             ),
@@ -780,14 +893,13 @@ class QuickRecordingLibrary extends ChangeNotifier {
             ),
             cloudFailed: await File(p.join(folder.path, 'cloud-failure-$index'))
                 .exists(),
+            cloudEditions: cloudEditions[index] ?? const {},
             audioBytes: bytes,
             activity: _spans(activity?['spans']),
             localSpeakers: RecordingSpeakerTurn.read(
               localSpeakersJson?['turns'],
             ),
-            qwenSpeakers: RecordingSpeakerTurn.read(
-              qwenSpeakersJson?['turns'],
-            ),
+            qwenSpeakers: RecordingSpeakerTurn.read(qwenSpeakersJson?['turns']),
           ),
         );
       }
@@ -825,6 +937,16 @@ class QuickRecordingLibrary extends ChangeNotifier {
     final segmentsJson = await _readJson(
       File(p.join(folder.path, 'speaker-segments.json')),
     );
+    final choice = await _readJson(
+      File(p.join(folder.path, 'asr-choice.json')),
+    );
+    final asrOverride = RecordingTextVersion.fromJson(choice?['model']);
+    final automaticAsr =
+        _asrDefaults.reversed
+            .where((entry) => entry.sinceMs <= createdAt!)
+            .firstOrNull
+            ?.model ??
+        RecordingTextVersion.local;
     return QuickRecording(
       id: id,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdAt),
@@ -832,6 +954,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
       expectedCount: expected is int && expected > minimum ? expected : minimum,
       parts: parts,
       number: await _readNumber(File(p.join(folder.path, _numberFileName))),
+      automaticAsr: automaticAsr,
+      asrOverride: asrOverride?.isAsrModel == true ? asrOverride : null,
       summary: QuickRecordingSummary.fromJson(
         await _readJson(File(p.join(folder.path, 'summary.json'))),
       ),
@@ -839,6 +963,29 @@ class QuickRecordingLibrary extends ChangeNotifier {
         segmentsJson?['segments'],
       ),
     );
+  }
+
+  Future<Map<int, Map<RecordingTextVersion, ({String? text, bool failed})>>>
+  _readCloudEditions(List<File> files) async {
+    final editions =
+        <int, Map<RecordingTextVersion, ({String? text, bool failed})>>{};
+    for (final file in files) {
+      final match = _cloudEditionFile.firstMatch(p.basename(file.path));
+      if (match == null) continue;
+      final index = int.tryParse(match[1]!);
+      if (index == null) continue;
+      final value = await _readJson(file);
+      final version = RecordingTextVersion.fromJson(value?['model']);
+      if (version == null || version.name != match[2]) continue;
+      final text = value?['text'];
+      final failed = value?['failed'] == true;
+      if (text is! String && !failed) continue;
+      (editions[index] ??= {})[version] = (
+        text: text is String ? text : null,
+        failed: failed,
+      );
+    }
+    return editions;
   }
 
   static List<RecordingActivity>? _spans(Object? raw) {
@@ -886,14 +1033,23 @@ class QuickRecordingLibrary extends ChangeNotifier {
     }
     for (final recording in recordings) {
       if (recording.durationMs < minimumQuickRecordingDurationMs) continue;
-      for (final part in recording.parts) {
+      final version = recording.automaticAsr;
+      final automaticText =
+          !version.isCloudModel &&
+          !_manualLocalAsr.contains((recording.id, version));
+      final audio = recording.parts.where((part) => part.hasAudio);
+      for (final part in audio) {
         final key = (recording.id, part.index);
-        if (part.hasAudio &&
-            (part.transcript == null || part.activity == null) &&
+        final missing = automaticText && part.text(version) == null;
+        final qwen =
+            missing &&
+            version == RecordingTextVersion.qwen &&
+            part.activity != null;
+        final senseVoice = missing && version == RecordingTextVersion.local;
+        if ((qwen || senseVoice || part.activity == null) &&
             !_failed.contains(key)) {
           transcribing = key;
-          final audio = recording.parts.where((part) => part.hasAudio);
-          final needsText = part.transcript == null;
+          final needsText = qwen || senseVoice;
           final task = _reportQueueTask(
             recording,
             needsText
@@ -901,19 +1057,25 @@ class QuickRecordingLibrary extends ChangeNotifier {
                 : AppTaskKind.audioAnalysis,
             label: needsText
                 ? () =>
-                      '${T(AppTaskKind.localTranscription.labelKey)} · SenseVoiceSmall'
+                      '${T(AppTaskKind.localTranscription.labelKey)} · ${version.modelLabel}'
                 : null,
           );
           task.updateClips(
             audio
                 .where(
-                  (part) => part.transcript != null && part.activity != null,
+                  (part) =>
+                      part.activity != null &&
+                      (!needsText || part.text(version) != null),
                 )
                 .length,
             audio.length,
           );
           notifyListeners();
-          unawaited(_transcribe(key, needsText: needsText));
+          unawaited(
+            qwen
+                ? _runQwen(key, part.isPureSilence)
+                : _transcribe(key, needsText: senseVoice),
+          );
           return;
         }
       }
@@ -923,8 +1085,12 @@ class QuickRecordingLibrary extends ChangeNotifier {
       (id) => byId(id)?.needsSpeakerLocalWork != true,
     );
     for (final recording in recordings) {
+      final version = recording.speakerUsesQwen
+          ? RecordingTextVersion.qwen
+          : RecordingTextVersion.local;
       if (!recording.needsSpeakerLocalWork ||
-          _speakerFailed.contains(recording.id)) {
+          _speakerFailed.contains(recording.id) ||
+          _manualLocalAsr.contains((recording.id, version))) {
         continue;
       }
       final manual = _manualSpeakerIds.contains(recording.id);
@@ -947,7 +1113,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
         final segments = recording.speakerSegmentsForPart(part.index);
         if (part.hasAudio &&
             segments.isNotEmpty &&
-            part.localSpeakers == null) {
+            !recording.hasSpeakerTurnsFor(part)) {
           speakerTranscribing = (recording.id, part.index);
           _reportQueueTask(
             recording,
@@ -957,7 +1123,9 @@ class QuickRecordingLibrary extends ChangeNotifier {
             recording.speakerPartTotal,
           );
           notifyListeners();
-          unawaited(_runSpeakerLocalPart(recording.id, part.index, segments));
+          unawaited(
+            _runSpeakerLocalPart(recording.id, part.index, segments, version),
+          );
           return;
         }
       }
@@ -1000,8 +1168,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
     try {
       final statuses = await SystemVoice.offlineModelStatuses();
       _speakerModelsReady =
-          statuses[OfflineModelPack.speakers]?.installed == true &&
-          statuses[OfflineModelPack.senseVoice]?.installed == true;
+          statuses[OfflineModelPack.speakers]?.installed == true;
     } catch (_) {
       _speakerModelsReady = false;
     } finally {
@@ -1035,23 +1202,32 @@ class QuickRecordingLibrary extends ChangeNotifier {
     String id,
     int index,
     List<RecordingSpeakerSegment> segments,
+    RecordingTextVersion version,
   ) async {
     try {
       final turns = await transcribeClipSegments(
         id,
         index,
         segments: segments,
-        model: senseVoiceId,
+        model: version == RecordingTextVersion.qwen
+            ? qwenVoiceId
+            : senseVoiceId,
       );
       if (turns == null) {
         _speakerFailed.add(id);
         _manualSpeakerIds.remove(id);
         return;
       }
+      if (version == RecordingTextVersion.qwen) {
+        await saveSpeakerTurns(id, version, index, turns);
+        return;
+      }
       final saved = await _save(
         id,
         'local-speakers-$index.json',
-        jsonEncode({'turns': [for (final turn in turns) turn.toJson()]}),
+        jsonEncode({
+          'turns': [for (final turn in turns) turn.toJson()],
+        }),
       );
       if (!saved) return;
       recordings = [
@@ -1066,6 +1242,25 @@ class QuickRecordingLibrary extends ChangeNotifier {
       _manualSpeakerIds.remove(id);
     } finally {
       speakerTranscribing = null;
+      _continueQueue();
+    }
+  }
+
+  Future<void> _runQwen((String, int) key, bool silent) async {
+    try {
+      final text = silent
+          ? ''
+          : await transcribeClip(key.$1, key.$2, model: qwenVoiceId);
+      if (text == null) {
+        throw const FormatException('Missing offline transcript');
+      }
+      await saveEdition(key.$1, RecordingTextVersion.qwen, {
+        key.$2: text.trim(),
+      });
+    } on Exception {
+      _failed.add(key);
+    } finally {
+      transcribing = null;
       _continueQueue();
     }
   }
@@ -1135,12 +1330,15 @@ class QuickRecordingLibrary extends ChangeNotifier {
   Future<Uint8List?> audioSamples(String id, int index) =>
       channel.invokeMethod<Uint8List>('pcm', {'id': id, 'index': index});
 
-  Future<String?> transcribeClip(String id, int index, {required String model}) =>
-      channel.invokeMethod<String>('transcribe', {
-        'id': id,
-        'index': index,
-        'model': model,
-      });
+  Future<String?> transcribeClip(
+    String id,
+    int index, {
+    required String model,
+  }) => channel.invokeMethod<String>('transcribe', {
+    'id': id,
+    'index': index,
+    'model': model,
+  });
 
   static String _editionFileName(RecordingTextVersion version, int index) =>
       switch (version) {
@@ -1148,6 +1346,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
         RecordingTextVersion.qwen => 'qwen-$index.txt',
         RecordingTextVersion.corrected => 'corrected-$index.txt',
         RecordingTextVersion.cloud => 'cloud-$index.txt',
+        _ => 'asr-$index-${version.name}.json',
       };
 
   Future<void> saveEdition(
@@ -1156,7 +1355,10 @@ class QuickRecordingLibrary extends ChangeNotifier {
     Map<int, String> parts,
   ) async {
     for (final part in parts.entries) {
-      if (!await _save(id, _editionFileName(version, part.key), part.value)) {
+      final content = version.isCloudModel
+          ? jsonEncode({'model': version.toJson(), 'text': part.value})
+          : part.value;
+      if (!await _save(id, _editionFileName(version, part.key), content)) {
         break;
       }
       if (version == RecordingTextVersion.cloud) {
@@ -1177,7 +1379,25 @@ class QuickRecordingLibrary extends ChangeNotifier {
     await refresh();
   }
 
-  Future<void> saveCloudFailure(String id, int index) async {
+  Future<void> saveCloudFailure(
+    String id,
+    int index, {
+    RecordingTextVersion version = RecordingTextVersion.cloud,
+  }) async {
+    if (version.isCloudModel) {
+      final name = _editionFileName(version, index);
+      final root = await _resolveRoot();
+      final prior = await _readJson(File(p.join(root.path, id, name)));
+      if (prior?['text'] is String) return;
+      if (await _save(
+        id,
+        name,
+        jsonEncode({'model': version.toJson(), 'failed': true}),
+      )) {
+        await refresh();
+      }
+      return;
+    }
     if (await _save(id, 'cloud-failure-$index', '')) await refresh();
   }
 
@@ -1253,13 +1473,13 @@ class QuickRecordingLibrary extends ChangeNotifier {
     final saved = await _save(
       id,
       name,
-      jsonEncode({'turns': [for (final turn in turns) turn.toJson()]}),
+      jsonEncode({
+        'turns': [for (final turn in turns) turn.toJson()],
+      }),
     );
     if (!saved) return;
-    if (version == RecordingTextVersion.qwen) {
-      final text = turns.isEmpty ? '' : formatSpeakerTurnsText(turns);
-      await _save(id, 'qwen-$index.txt', text);
-    }
+    final text = turns.isEmpty ? '' : formatSpeakerTurnsText(turns);
+    await _save(id, _editionFileName(version, index), text);
     await refresh();
   }
 

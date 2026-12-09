@@ -354,7 +354,7 @@ Future<void> cloudTranscribeQuickRecording({
   }
 }
 
-Future<void> qwenTranscribeQuickRecording({
+Future<void> transcribeLocalQuickRecording({
   required List<QuickRecordingPart> parts,
   required Future<String?> Function(int index) transcribe,
   required bool Function() canceled,

@@ -48,7 +48,7 @@ String _clipTime(int milliseconds) {
       : '$seconds.${fraction.toString().padLeft(3, '0')}';
 }
 
-enum _DetailTab { transcript, summary }
+enum _DetailTab { operations, transcript, summary }
 
 class QuickRecordingsScreen extends StatefulWidget {
   const QuickRecordingsScreen({
@@ -75,6 +75,7 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
   late final QuickRecordingPhoneRecorder _phoneRecorder =
       widget.phoneRecorder ?? QuickRecordingPhoneRecorder.instance;
   DateTime? _selectedDay;
+  RecordingTextVersion _defaultAsr = RecordingTextVersion.local;
 
   RecordingSettings get _settings =>
       widget.recordingSettings ?? RecordingSettings(ChatStore.instance);
@@ -105,11 +106,43 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
       final shared = widget.library == null;
       final enabled = await _settings.autoIdentifySpeakers();
       if (mounted || shared) _library.setAutoSpeakers(enabled);
+      final defaults = await _settings.asrDefaults();
+      if (mounted || shared) _library.setAsrDefaults(defaults);
+      if (mounted) {
+        setState(
+          () => _defaultAsr =
+              defaults.lastOrNull?.model ?? RecordingTextVersion.local,
+        );
+      }
     } catch (_) {
       // Widget tests without a stubbed database use the default setting.
     } finally {
       if (openLibrary) _library.open();
     }
+  }
+
+  Future<void> _chooseDefaultAsr() async {
+    final services = await _settings.cloudProviders();
+    if (!mounted) return;
+    final choice = await chooseRecordingAsr(
+      context,
+      services: services,
+      choosingDefault: true,
+      selected: _defaultAsr,
+    );
+    if (choice?.configure == true && mounted) {
+      await Navigator.push<void>(
+        context,
+        appPageRoute(builder: (_) => const VoiceSettingsScreen()),
+      );
+      return;
+    }
+    final model = choice?.model;
+    if (model == null || !mounted) return;
+    final defaults = await _settings.saveDefaultAsr(model);
+    _library.setAsrDefaults(defaults);
+    if (mounted) setState(() => _defaultAsr = model);
+    await _library.refresh();
   }
 
   @override
@@ -358,6 +391,36 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
           onPressed: () => Navigator.pop(context),
         ),
         actions: [
+          Tooltip(
+            message: T('i18n.quick_default_asr'),
+            child: CupertinoButton(
+              minimumSize: const Size(44, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              onPressed: _chooseDefaultAsr,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 103),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _defaultAsr.modelLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: IosColors.blue),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      CupertinoIcons.chevron_down,
+                      size: 10,
+                      color: IosColors.blue,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
           if (supportsSenseVoice && !_phoneRecorder.isActive)
             IosNavButton(
               onPressed: _startPhoneRecording,
@@ -476,8 +539,9 @@ class _QuickRecordingDetailScreenState
   DateTime _lastAutoSkip = DateTime.fromMillisecondsSinceEpoch(0);
   RecordingTextVersion _version = RecordingTextVersion.local;
   bool _userPickedVersion = false;
-  _DetailTab _tab = _DetailTab.transcript;
+  _DetailTab _tab = _DetailTab.operations;
   bool _compareMode = false;
+  final _hiddenCloudVersions = <RecordingTextVersion>{};
   late Set<RecordingTextVersion> _visibleVersions = supportsSenseVoice
       ? RecordingTextVersion.values.toSet()
       : {
@@ -524,14 +588,12 @@ class _QuickRecordingDetailScreenState
     _jobs.addListener(_jobChanged);
     unawaited(_loadVisibleVersions());
     final initial = widget.library.byId(widget.id);
-    if (initial != null) {
-      if (initial.hasCorrected) {
-        _version = RecordingTextVersion.corrected;
-      } else if (initial.hasCloud) {
-        _version = RecordingTextVersion.cloud;
-      } else if (initial.hasQwen) {
-        _version = RecordingTextVersion.qwen;
-      }
+    if (initial != null &&
+        initial.transcriptVersions.any(
+          (version) => initial.parts.any((part) => part.hasText(version)),
+        )) {
+      _tab = _DetailTab.transcript;
+      _version = _effectiveVersion(initial);
     }
     _jobChanged();
   }
@@ -546,6 +608,9 @@ class _QuickRecordingDetailScreenState
             version == RecordingTextVersion.qwen &&
             !_visibleVersions.contains(version);
         _ensureVersionVisible(version);
+        if (_tab == _DetailTab.operations && version.isAsrModel) {
+          _tab = _DetailTab.transcript;
+        }
         if (saveVisibility) {
           _editedVisibility = true;
           unawaited(_settings.saveVisibleTranscriptVersions(_visibleVersions));
@@ -564,6 +629,16 @@ class _QuickRecordingDetailScreenState
   }
 
   void _toggleVersion(RecordingTextVersion version, bool show) {
+    if (version.isCloudModel) {
+      setState(() {
+        if (show) {
+          _hiddenCloudVersions.remove(version);
+        } else {
+          _hiddenCloudVersions.add(version);
+        }
+      });
+      return;
+    }
     setState(() {
       _editedVisibility = true;
       _visibleVersions = {
@@ -575,9 +650,17 @@ class _QuickRecordingDetailScreenState
     unawaited(_settings.saveVisibleTranscriptVersions(_visibleVersions));
   }
 
+  bool _isVersionVisible(RecordingTextVersion version) => version.isCloudModel
+      ? !_hiddenCloudVersions.contains(version)
+      : _visibleVersions.contains(version);
+
   void _ensureVersionVisible(RecordingTextVersion version) {
     _version = version;
     _userPickedVersion = true;
+    if (version.isCloudModel) {
+      _hiddenCloudVersions.remove(version);
+      return;
+    }
     if (!_visibleVersions.contains(version)) {
       _visibleVersions = {..._visibleVersions, version};
     }
@@ -1033,7 +1116,10 @@ class _QuickRecordingDetailScreenState
     }
   }
 
-  Future<void> _cloudRetranscribe(QuickRecording recording) async {
+  Future<void> _cloudRetranscribe(
+    QuickRecording recording,
+    RecordingTextVersion version,
+  ) async {
     if (_activeJob != null || _preparingJob || !recording.hasAudio) return;
     setState(() {
       _preparingJob = true;
@@ -1041,17 +1127,11 @@ class _QuickRecordingDetailScreenState
       _showSettingsShortcut = false;
     });
     try {
-      var voice = await _settings.cloudVoice();
+      final voice = await _settings.voiceFor(version);
       if (!mounted) return;
       if (voice == null) {
-        final services = await _settings.cloudProviders();
-        if (!mounted) return;
-        final choice = await chooseRecordingCloudVoice(context, services);
-        if (choice == null || choice.voice == null || !mounted) {
-          return;
-        }
-        voice = choice.voice!;
-        await _settings.saveCloudVoice(voice);
+        setState(() => _error = T('i18n.quick_asr_unavailable'));
+        return;
       }
       final key = await _settings.store.voiceApiKey(voice);
       if (!mounted) return;
@@ -1145,7 +1225,10 @@ class _QuickRecordingDetailScreenState
     }
   }
 
-  Future<void> _qwenRetranscribe(QuickRecording recording) async {
+  Future<void> _localRetranscribe(
+    QuickRecording recording,
+    RecordingTextVersion version,
+  ) async {
     if (_activeJob != null || _preparingJob || !recording.hasAudio) return;
     setState(() {
       _preparingJob = true;
@@ -1153,24 +1236,34 @@ class _QuickRecordingDetailScreenState
       _showSettingsShortcut = false;
     });
     try {
+      final isQwen = version == RecordingTextVersion.qwen;
       var installed = false;
       try {
-        installed = await SystemVoice.isQwenInstalled();
+        installed = isQwen
+            ? await SystemVoice.isQwenInstalled()
+            : (await SystemVoice.offlineModelStatuses())[OfflineModelPack
+                          .senseVoice]
+                      ?.installed ==
+                  true;
       } on VoiceException {
         installed = false;
       }
       if (!mounted) return;
       if (!installed) {
         await promptOfflineModelVoiceSettings(context, [
-          T('i18n.offline_model_qwen_title'),
+          T(
+            isQwen
+                ? 'i18n.offline_model_qwen_title'
+                : 'i18n.offline_model_sensevoice_title',
+          ),
         ]);
         return;
       }
       final range = await _chooseRange(
         recording,
-        T('i18n.quick_qwen_retranscribe'),
-        T('i18n.quick_qwen_scope'),
-        T('i18n.quick_qwen_retranscribe'),
+        F('i18n.quick_asr_action', [version.modelLabel]),
+        T('i18n.quick_asr_local_scope'),
+        T('i18n.quick_start_asr'),
       );
       if (range == null || !mounted) return;
       final targets = recording.parts
@@ -1186,12 +1279,11 @@ class _QuickRecordingDetailScreenState
         setState(() => _error = T('i18n.quick_cloud_no_audio'));
         return;
       }
-      final settings = _settings;
       unawaited(
-        _jobs.qwenTranscribe(
+        _jobs.localTranscribe(
           recording: recording,
           parts: targets,
-          autoIdentifySpeakers: settings.autoIdentifySpeakers,
+          version: version,
         ),
       );
     } on VoiceException catch (error) {
@@ -1200,11 +1292,11 @@ class _QuickRecordingDetailScreenState
       if (mounted) setState(() => _error = error.message);
     } on PlatformException {
       if (mounted) {
-        setState(() => _error = T('i18n.quick_qwen_failed'));
+        setState(() => _error = T('i18n.transcription_failed_try_again'));
       }
     } on Exception {
       if (mounted) {
-        setState(() => _error = T('i18n.quick_qwen_failed'));
+        setState(() => _error = T('i18n.transcription_failed_try_again'));
       }
     } finally {
       if (mounted) setState(() => _preparingJob = false);
@@ -1397,21 +1489,27 @@ class _QuickRecordingDetailScreenState
     }
   }
 
-  List<RecordingTextVersion> _presentVersions(QuickRecording recording) => [
-    if (recording.parts.isNotEmpty) RecordingTextVersion.local,
-    if (recording.hasQwen) RecordingTextVersion.qwen,
-    if (recording.hasCorrected) RecordingTextVersion.corrected,
-    if (recording.hasCloud || recording.parts.any((part) => part.cloudFailed))
-      RecordingTextVersion.cloud,
-  ];
+  List<RecordingTextVersion> _presentVersions(QuickRecording recording) =>
+      recording.transcriptVersions;
 
   RecordingTextVersion _effectiveVersion(QuickRecording recording) {
     final present = _presentVersions(recording);
     if (_userPickedVersion && present.contains(_version)) return _version;
+    if ((recording.asrOverride != null ||
+            recording.automaticAsr != RecordingTextVersion.local) &&
+        recording.parts.any((part) => part.hasText(recording.preferredAsr))) {
+      return recording.preferredAsr;
+    }
     if (recording.hasCorrected) return RecordingTextVersion.corrected;
     if (recording.hasCloud) return RecordingTextVersion.cloud;
     if (recording.hasQwen) return RecordingTextVersion.qwen;
-    return RecordingTextVersion.local;
+    return present
+            .where(
+              (version) => recording.parts.any((part) => part.hasText(version)),
+            )
+            .firstOrNull ??
+        present.firstOrNull ??
+        recording.preferredAsr;
   }
 
   RecordingTextVersion? _summaryVersion(
@@ -1437,7 +1535,7 @@ class _QuickRecordingDetailScreenState
       final activeVersion = recording == null
           ? RecordingTextVersion.local
           : _effectiveVersion(recording);
-      final copyText = recording == null
+      final copyText = recording == null || _tab == _DetailTab.operations
           ? ''
           : _tab == _DetailTab.summary
           ? (recording.summary?.text.trim() ?? '')
@@ -1507,12 +1605,18 @@ class _QuickRecordingDetailScreenState
   );
 
   Future<void> _retryTranscript(String id) async {
+    final model = widget.library.byId(id)?.automaticAsr;
+    if (model?.isCloudModel == true) {
+      widget.library.retry(id);
+      return;
+    }
+    final pack = model == RecordingTextVersion.qwen
+        ? OfflineModelPack.qwen
+        : OfflineModelPack.senseVoice;
     final statuses = await SystemVoice.offlineModelStatuses();
     if (!mounted) return;
-    if (statuses[OfflineModelPack.senseVoice]?.installed != true) {
-      await promptOfflineModelVoiceSettings(context, [
-        T('i18n.offline_model_sensevoice_title'),
-      ]);
+    if (statuses[pack]?.installed != true) {
+      await promptOfflineModelVoiceSettings(context, [pack.label]);
       return;
     }
     widget.library.retry(id);
@@ -1521,11 +1625,13 @@ class _QuickRecordingDetailScreenState
   Future<void> _identifySpeakers(QuickRecording recording) async {
     final statuses = await SystemVoice.offlineModelStatuses();
     if (!mounted) return;
+    final asrPack = recording.speakerUsesQwen
+        ? OfflineModelPack.qwen
+        : OfflineModelPack.senseVoice;
     final missing = <String>[
       if (statuses[OfflineModelPack.speakers]?.installed != true)
         T('i18n.offline_model_speakers_title'),
-      if (statuses[OfflineModelPack.senseVoice]?.installed != true)
-        T('i18n.offline_model_sensevoice_title'),
+      if (statuses[asrPack]?.installed != true) asrPack.label,
     ];
     if (missing.isNotEmpty) {
       await promptOfflineModelVoiceSettings(context, missing);
@@ -1589,9 +1695,13 @@ class _QuickRecordingDetailScreenState
                   CupertinoSlidingSegmentedControl<_DetailTab>(
                     groupValue: _tab,
                     children: {
+                      _DetailTab.operations: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 5),
+                        child: Text(T('i18n.quick_tab_asr_operations')),
+                      ),
                       _DetailTab.transcript: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 5),
-                        child: Text(T('i18n.quick_tab_transcript')),
+                        child: Text(T('i18n.quick_read_short')),
                       ),
                       _DetailTab.summary: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 5),
@@ -1602,8 +1712,7 @@ class _QuickRecordingDetailScreenState
                       if (value != null) setState(() => _tab = value);
                     },
                   ),
-                  if (_tab == _DetailTab.transcript &&
-                      (present.isNotEmpty || canCorrect || recording.hasAudio))
+                  if (_tab == _DetailTab.transcript && present.isNotEmpty)
                     _transcriptToolbar(
                       present: present,
                       activeVersion: activeVersion,
@@ -1611,17 +1720,6 @@ class _QuickRecordingDetailScreenState
                           ? null
                           : () =>
                                 _openFullTranscript(recording, summaryVersion),
-                      showTools: canCorrect || recording.hasAudio,
-                      onTools: busy
-                          ? null
-                          : () => _showOptimizeSheet(
-                              recording: recording,
-                              canCorrect: canCorrect,
-                              waitingForText:
-                                  transcribing || recording.waitingForWatch,
-                              diarizing: diarizing,
-                              speakerTranscribing: speakerTranscribing,
-                            ),
                     ),
                 ],
               ),
@@ -1633,21 +1731,29 @@ class _QuickRecordingDetailScreenState
             speakerRetry: speakerRetry,
           ),
           Expanded(
-            child: _tab == _DetailTab.transcript
-                ? _transcriptTab(
-                    recording: recording,
-                    timeline: timeline,
-                    present: present,
-                    activeVersion: activeVersion,
-                    transcribing: transcribing,
-                  )
-                : _summaryTab(
-                    recording: recording,
-                    activeVersion: activeVersion,
-                    summaryVersion: summaryVersion,
-                    waitingForText: transcribing || recording.waitingForWatch,
-                    busy: busy,
-                  ),
+            child: switch (_tab) {
+              _DetailTab.operations => _operationsTab(
+                recording: recording,
+                canCorrect: canCorrect,
+                waitingForText: transcribing || recording.waitingForWatch,
+                busy: busy,
+                identifying: diarizing || speakerTranscribing,
+              ),
+              _DetailTab.transcript => _transcriptTab(
+                recording: recording,
+                timeline: timeline,
+                present: present,
+                activeVersion: activeVersion,
+                transcribing: transcribing,
+              ),
+              _DetailTab.summary => _summaryTab(
+                recording: recording,
+                activeVersion: activeVersion,
+                summaryVersion: summaryVersion,
+                waitingForText: transcribing || recording.waitingForWatch,
+                busy: busy,
+              ),
+            },
           ),
           if (recording.hasAudio) _playerBar(recording),
         ],
@@ -1820,8 +1926,6 @@ class _QuickRecordingDetailScreenState
     required List<RecordingTextVersion> present,
     required RecordingTextVersion activeVersion,
     required VoidCallback? onRead,
-    required bool showTools,
-    required VoidCallback? onTools,
   }) {
     final canChoose = present.length > 1;
     final version = Text(
@@ -1867,30 +1971,20 @@ class _QuickRecordingDetailScreenState
                 )
               : version,
         ),
-        if (onRead != null || showTools)
+        if (onRead != null)
           Expanded(
             flex: 4,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                if (onRead != null)
-                  Flexible(
-                    child: _transcriptAction(
-                      icon: CupertinoIcons.doc_text,
-                      label: 'i18n.quick_read_short',
-                      tooltip: 'i18n.quick_full_transcript',
-                      onPressed: onRead,
-                    ),
+                Flexible(
+                  child: _transcriptAction(
+                    icon: CupertinoIcons.doc_text,
+                    label: 'i18n.quick_read_continuous',
+                    tooltip: 'i18n.quick_full_transcript',
+                    onPressed: onRead,
                   ),
-                if (showTools)
-                  Flexible(
-                    child: _transcriptAction(
-                      icon: CupertinoIcons.wand_stars,
-                      label: 'i18n.quick_tools_short',
-                      tooltip: 'i18n.quick_optimize_transcript',
-                      onPressed: onTools,
-                    ),
-                  ),
+                ),
               ],
             ),
           ),
@@ -1943,9 +2037,9 @@ class _QuickRecordingDetailScreenState
             CupertinoActionSheetAction(
               onPressed: () {
                 if (_compareMode) {
-                  final selected = _visibleVersions.contains(version);
+                  final selected = _isVersionVisible(version);
                   if (selected &&
-                      present.where(_visibleVersions.contains).length <= 1) {
+                      present.where(_isVersionVisible).length <= 1) {
                     return;
                   }
                   _toggleVersion(version, !selected);
@@ -1960,13 +2054,13 @@ class _QuickRecordingDetailScreenState
               },
               child: Semantics(
                 selected: _compareMode
-                    ? _visibleVersions.contains(version)
+                    ? _isVersionVisible(version)
                     : version == activeVersion,
                 child: Row(
                   children: [
                     Expanded(child: Text(recordingVersionLabel(version))),
                     if (_compareMode
-                        ? _visibleVersions.contains(version)
+                        ? _isVersionVisible(version)
                         : version == activeVersion)
                       Icon(
                         CupertinoIcons.check_mark,
@@ -1982,11 +2076,15 @@ class _QuickRecordingDetailScreenState
               setState(() {
                 _compareMode = !_compareMode;
                 if (_compareMode &&
-                    present.where(_visibleVersions.contains).length < 2) {
+                    present.where(_isVersionVisible).length < 2) {
+                  final other = present.firstWhere(
+                    (version) => version != activeVersion,
+                  );
+                  _hiddenCloudVersions.removeAll([activeVersion, other]);
                   _visibleVersions = {
                     ..._visibleVersions,
                     activeVersion,
-                    present.firstWhere((version) => version != activeVersion),
+                    other,
                   };
                 }
               });
@@ -2016,8 +2114,12 @@ class _QuickRecordingDetailScreenState
     required RecordingTextVersion activeVersion,
     required bool transcribing,
   }) {
+    if (timeline.isEmpty) {
+      return Center(child: Text(T('i18n.quick_full_text_empty')));
+    }
     final showSpeakerCount =
-        recording.hasLocalSpeakers && recording.speakerCount > 0;
+        (recording.hasLocalSpeakers || recording.hasQwenSpeakers) &&
+        recording.speakerCount > 0;
     final headerCount = showSpeakerCount ? 1 : 0;
     return ListView.builder(
       padding: const EdgeInsets.only(top: 10, bottom: 16),
@@ -2043,119 +2145,128 @@ class _QuickRecordingDetailScreenState
     );
   }
 
-  Future<void> _showOptimizeSheet({
+  Future<void> _chooseAsrForRecording(QuickRecording recording) async {
+    final services = await _settings.cloudProviders();
+    if (!mounted) return;
+    final chosen = await chooseRecordingAsr(
+      context,
+      services: services,
+      choosingDefault: false,
+      selected: recording.preferredAsr,
+    );
+    if (chosen == null || !mounted) return;
+    if (chosen.configure) {
+      await Navigator.push<void>(
+        context,
+        appPageRoute(builder: (_) => const VoiceSettingsScreen()),
+      );
+      return;
+    }
+    await widget.library.setRecordingAsr(recording.id, chosen.model);
+    if (mounted) {
+      setState(() {
+        _userPickedVersion = false;
+        _error = null;
+      });
+    }
+  }
+
+  Widget _operationsTab({
     required QuickRecording recording,
     required bool canCorrect,
     required bool waitingForText,
-    required bool diarizing,
-    required bool speakerTranscribing,
-  }) async {
-    final canIdentifySpeakers =
-        supportsSenseVoice &&
-        recording.canTranscribeSpeakers &&
-        !recording.hasSpeakerSegments &&
-        !diarizing &&
-        !speakerTranscribing;
-    final action = await showAppModalPopup<String>(
-      context: context,
-      builder: (sheet) => CupertinoPopupSurface(
-        child: ColoredBox(
-          color: IosColors.background,
-          child: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  IosSection(
-                    title: T('i18n.quick_optimize_sheet_title'),
-                    children: [
-                      Semantics(
-                        button: true,
-                        enabled: canCorrect,
-                        child: Opacity(
-                          opacity: canCorrect ? 1 : .65,
-                          child: IosRow(
-                            title: T('i18n.quick_correct_text'),
-                            titleMaxLines: 2,
-                            subtitle: T(
-                              canCorrect
-                                  ? 'i18n.quick_correct_text_short_hint'
-                                  : waitingForText
-                                  ? 'i18n.quick_correction_waiting_for_text'
-                                  : 'i18n.quick_correction_unavailable',
-                            ),
-                            subtitleMaxLines: 3,
-                            leading: const Icon(CupertinoIcons.wand_stars),
-                            chevron: canCorrect,
-                            onTap: canCorrect
-                                ? () => Navigator.pop(sheet, 'correct')
-                                : null,
-                          ),
-                        ),
-                      ),
-                      if (supportsSenseVoice && recording.hasAudio)
-                        IosRow(
-                          title: T('i18n.quick_qwen_retranscribe'),
-                          titleMaxLines: 2,
-                          subtitle: T('i18n.quick_qwen_short_hint'),
-                          subtitleMaxLines: 3,
-                          leading: const Icon(
-                            CupertinoIcons.device_phone_portrait,
-                          ),
-                          onTap: () => Navigator.pop(sheet, 'qwen'),
-                        ),
-                      if (recording.hasAudio)
-                        IosRow(
-                          title: T('i18n.quick_cloud_retranscribe'),
-                          titleMaxLines: 2,
-                          subtitle: T('i18n.quick_cloud_short_hint'),
-                          subtitleMaxLines: 3,
-                          leading: const Icon(CupertinoIcons.cloud_upload),
-                          onTap: () => Navigator.pop(sheet, 'cloud'),
-                        ),
-                      if (canIdentifySpeakers)
-                        IosRow(
-                          title: T('i18n.quick_speakers_identify'),
-                          titleMaxLines: 2,
-                          subtitle: T('i18n.quick_speakers_short_hint'),
-                          subtitleMaxLines: 3,
-                          leading: const Icon(CupertinoIcons.person_2),
-                          onTap: () => Navigator.pop(sheet, 'speakers'),
-                        ),
-                    ],
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                    child: CupertinoButton(
-                      color: IosColors.surface,
-                      borderRadius: BorderRadius.circular(14),
-                      onPressed: () => Navigator.pop(sheet),
-                      child: Text(
-                        T('i18n.cancel'),
-                        style: TextStyle(color: IosColors.blue),
-                      ),
-                    ),
-                  ),
-                ],
+    required bool busy,
+    required bool identifying,
+  }) {
+    final model = recording.preferredAsr;
+    final running = widget.library.isAutomaticTranscribing(recording.id, model);
+    final segments = recording.parts.where(
+      (part) => part.hasAudio && !part.isPureSilence,
+    );
+    final translated = segments
+        .where((part) => part.text(model, useLocalFallback: false) != null)
+        .length;
+    final hasPendingUpload = model.isCloudModel && translated < segments.length;
+    final active = _activeJob;
+    final status = active != null
+        ? (active.status ?? active.label)
+        : running
+        ? T('i18n.app_task_working')
+        : segments.any((part) => part.failedFor(model))
+        ? T('i18n.quick_cloud_failed')
+        : hasPendingUpload
+        ? T('i18n.quick_asr_waiting_upload')
+        : segments.isNotEmpty
+        ? F('i18n.app_task_clip_count', [translated, segments.length])
+        : null;
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 16),
+      children: [
+        IosSection(
+          footer: status,
+          children: [
+            IosRow(
+              title: 'i18n.quick_recording_asr',
+              subtitle: F(
+                model.isCloudModel
+                    ? 'i18n.quick_asr_cloud_option'
+                    : 'i18n.quick_asr_local_option',
+                [model.modelLabel],
               ),
+              subtitleMaxLines: 2,
+              onTap: busy ? null : () => _chooseAsrForRecording(recording),
+              chevron: !busy,
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: CupertinoButton.filled(
+            onPressed: active?.canCancel == true
+                ? active!.cancel
+                : !busy && recording.hasAudio && !running
+                ? () => model.isCloudModel
+                      ? _cloudRetranscribe(recording, model)
+                      : _localRetranscribe(recording, model)
+                : null,
+            child: Text(
+              active?.canCancel == true
+                  ? T('i18n.cancel')
+                  : F('i18n.quick_asr_action', [model.modelLabel]),
+              textAlign: TextAlign.center,
             ),
           ),
         ),
-      ),
+        if (recording.hasAudio || canCorrect)
+          IosSection(
+            children: [
+              IosRow(
+                title: 'i18n.quick_correct_text',
+                subtitle: T(
+                  canCorrect
+                      ? 'i18n.quick_correct_text_short_hint'
+                      : waitingForText
+                      ? 'i18n.quick_correction_waiting_for_text'
+                      : 'i18n.quick_correction_unavailable',
+                ),
+                subtitleMaxLines: 3,
+                chevron: canCorrect && !busy,
+                onTap: canCorrect && !busy ? () => _correct(recording) : null,
+              ),
+              if (supportsSenseVoice && recording.canTranscribeSpeakers)
+                IosRow(
+                  title: 'i18n.quick_speakers_identify',
+                  subtitle: T('i18n.quick_speakers_short_hint'),
+                  subtitleMaxLines: 2,
+                  chevron: !identifying && recording.needsSpeakerLocalWork,
+                  onTap: !identifying && recording.needsSpeakerLocalWork
+                      ? () => _identifySpeakers(recording)
+                      : null,
+                ),
+            ],
+          ),
+      ],
     );
-    if (!mounted || action == null) return;
-    switch (action) {
-      case 'correct':
-        await _correct(recording);
-      case 'qwen':
-        await _qwenRetranscribe(recording);
-      case 'cloud':
-        await _cloudRetranscribe(recording);
-      case 'speakers':
-        await _identifySpeakers(recording);
-    }
   }
 
   Widget _summaryTab({
@@ -2726,7 +2837,7 @@ class _QuickRecordingDetailScreenState
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           for (final version in present)
-                            if (_visibleVersions.contains(version))
+                            if (_isVersionVisible(version))
                               _versionRow(context, part, version),
                         ],
                       )
@@ -2756,7 +2867,7 @@ class _QuickRecordingDetailScreenState
     final hasTurns = turns != null && turns.isNotEmpty;
     final text = part.text(version, useLocalFallback: false)?.trim();
     final hasText = hasTurns || (text != null && text.isNotEmpty);
-    final failed = version == RecordingTextVersion.cloud && part.cloudFailed;
+    final failed = part.failedFor(version);
     final statusKey = switch ((version, text)) {
       (_, _) when failed => 'i18n.quick_cloud_clip_failed',
       (_, _) when hasText => null,
@@ -2769,7 +2880,7 @@ class _QuickRecordingDetailScreenState
           when part.transcript != null && part.correctionSource == null =>
         'i18n.quick_correction_clip_no_speech',
       (RecordingTextVersion.corrected, null) => 'i18n.quick_correction_pending',
-      (RecordingTextVersion.cloud, null) => 'i18n.quick_cloud_not_transcribed',
+      (_, null) => 'i18n.quick_cloud_not_transcribed',
       _ => 'i18n.quick_recording_no_speech',
     };
     return (
@@ -2862,7 +2973,7 @@ class _QuickRecordingDetailScreenState
       RecordingTextVersion.local => CupertinoIcons.waveform,
       RecordingTextVersion.qwen => CupertinoIcons.device_phone_portrait,
       RecordingTextVersion.corrected => CupertinoIcons.checkmark_seal,
-      RecordingTextVersion.cloud => CupertinoIcons.cloud,
+      _ => CupertinoIcons.cloud,
     };
     return DecoratedBox(
       key: ValueKey((part.index, version)),

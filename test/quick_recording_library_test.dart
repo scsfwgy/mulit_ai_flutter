@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
@@ -69,6 +70,97 @@ void main() {
     library.dispose();
     messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, null);
     await root.delete(recursive: true);
+  });
+
+  test('cloud editions stay separate and summaries remember their source', () async {
+    await _part(folder, 0, text: '原始内容', cloud: '旧云端内容');
+    final doubao = RecordingTextVersion.cloudModel(
+      providerId: 'doubao', model: 'asr', label: '豆包',
+    );
+    final other = RecordingTextVersion.cloudModel(
+      providerId: 'other', model: 'asr', label: '另一个服务',
+    );
+    final alternate = RecordingTextVersion.cloudModel(
+      providerId: 'doubao', model: 'alternate', label: '豆包 · alternate',
+    );
+    await library.saveEdition(_id, doubao, {0: '豆包内容'});
+    await library.saveEdition(_id, other, {0: '另一个云端内容'});
+    await library.saveCloudFailure(_id, 0, version: alternate);
+    await library.saveEdition(_id, doubao, {0: '豆包重跑内容'});
+    await library.saveCloudFailure(_id, 0, version: doubao);
+    await library.saveSummary(_id, QuickRecordingSummary('总结', 'test', 0, 25000, version: other));
+
+    final reopened = QuickRecordingLibrary(root);
+    addTearDown(reopened.dispose);
+    await reopened.refresh();
+    final recording = reopened.recordings.single;
+    final part = recording.parts.single;
+    expect(part.text(doubao), '豆包重跑内容');
+    expect(part.text(other), '另一个云端内容');
+    expect(part.text(RecordingTextVersion.cloud), '旧云端内容');
+    expect(part.failedFor(alternate), isTrue);
+    expect(part.failedFor(doubao), isFalse);
+    expect(recording.summary?.version, other);
+    expect(recording.transcriptVersions, containsAll([doubao, other, alternate]));
+  });
+
+  test('recording preference preserves the capture-time default and can be reset', () async {
+    await _part(folder, 0);
+    final doubao = RecordingTextVersion.cloudModel(
+      providerId: 'doubao', model: 'asr', label: '豆包',
+    );
+    const qwen = RecordingTextVersion.qwen;
+    final defaults = [
+      const RecordingAsrDefault(_start - 1, qwen),
+      RecordingAsrDefault(_start + 1, doubao),
+    ];
+    library.setAsrDefaults(defaults);
+    await library.refresh();
+    expect(library.recordings.single.preferredAsr, qwen);
+    await library.setRecordingAsr(_id, doubao);
+    expect(library.recordings.single.preferredAsr, doubao);
+    expect(library.recordings.single.automaticAsr, qwen);
+    await library.refresh();
+    expect(library.recordings.single.preferredAsr, doubao);
+    await library.setRecordingAsr(_id, null);
+    expect(library.recordings.single.preferredAsr, qwen);
+  });
+
+  test('Qwen default decodes locally while a cloud default only analyzes audio', () async {
+    await _part(folder, 0);
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (call) async {
+      calls.add(call);
+      if (call.method == 'analyze') {
+        return {'spans': [{'start': 0, 'end': 25000, 'kind': 'speech'}]};
+      }
+      if (call.method == 'transcribe') return 'Qwen 字稿';
+      return null;
+    });
+    Future<void> waitForWork(bool Function() completed) async {
+      for (var attempt = 0; attempt < 100 && !completed(); attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(completed(), isTrue);
+    }
+
+    final cloud = RecordingTextVersion.cloudModel(providerId: 'doubao', model: 'asr', label: '豆包');
+    library.setAutoSpeakers(false);
+    library.setAsrDefaults([RecordingAsrDefault(_start, cloud)]);
+    await library.refresh();
+    library.retry(_id);
+    await waitForWork(() => library.recordings.single.parts.single.activity != null && library.transcribing == null);
+    expect(calls.map((call) => call.method), ['analyze']);
+    expect(calls.single.arguments['transcribe'], false);
+    expect(library.recordings.single.parts.single.transcript, isNull);
+
+    library.setAsrDefaults([const RecordingAsrDefault(_start, RecordingTextVersion.qwen)]);
+    await library.refresh();
+    library.retry(_id);
+    await waitForWork(() => library.transcribing == null && library.recordings.single.parts.single.qwen != null);
+    expect(calls.map((call) => call.method), ['analyze', 'transcribe']);
+    expect(calls.last.arguments['model'], 'qwen3-asr-0.6b');
+    expect(library.recordings.single.parts.single.qwen, 'Qwen 字稿');
   });
 
   test('recording numbers survive reload, deletion and late watch sync', () async {

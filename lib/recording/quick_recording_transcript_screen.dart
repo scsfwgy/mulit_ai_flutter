@@ -14,13 +14,7 @@ String recordingTitleWithNumber(QuickRecording? recording, String title) =>
       null => title,
     };
 
-String recordingVersionLabel(RecordingTextVersion version) =>
-    T(switch (version) {
-      RecordingTextVersion.local => 'i18n.quick_version_local',
-      RecordingTextVersion.qwen => 'i18n.quick_version_qwen',
-      RecordingTextVersion.corrected => 'i18n.quick_version_corrected',
-      RecordingTextVersion.cloud => 'i18n.quick_version_cloud',
-    });
+String recordingVersionLabel(RecordingTextVersion version) => version.label;
 
 Color quickSpeakerColor(int speakerId) {
   const palette = [
@@ -44,29 +38,44 @@ String _formatSpeakerTurnForCopy(RecordingSpeakerTurn turn) {
 List<RecordingSpeakerTurn> quickRecordingSpeakerTurns(
   QuickRecording recording,
   RecordingTextVersion version,
+) => mergeConsecutiveSpeakerTurns([
+  for (final part in recording.parts) ..._speakerTurnsFor(part, version),
+]);
+
+List<RecordingSpeakerTurn> _speakerTurnsFor(
+  QuickRecordingPart part,
+  RecordingTextVersion version,
 ) => switch (version) {
-  RecordingTextVersion.local => mergeConsecutiveSpeakerTurns([
-    for (final part in recording.parts) ...?part.localSpeakers,
-  ]),
-  RecordingTextVersion.qwen => mergeConsecutiveSpeakerTurns([
-    for (final part in recording.parts) ...?part.qwenSpeakers,
-  ]),
+  RecordingTextVersion.local => part.localSpeakers ?? const [],
+  RecordingTextVersion.qwen => part.qwenSpeakers ?? const [],
   _ => const <RecordingSpeakerTurn>[],
 };
+
+bool _hasTextWithoutSpeakers(
+  QuickRecording recording,
+  RecordingTextVersion version,
+) => recording.parts.any(
+  (part) => part.hasText(version) && _speakerTurnsFor(part, version).isEmpty,
+);
 
 String formatQuickRecordingCopyText(
   QuickRecording recording,
   RecordingTextVersion version,
 ) {
   final structuredTurns = quickRecordingSpeakerTurns(recording, version);
-  if (structuredTurns.isNotEmpty) {
+  if (structuredTurns.isNotEmpty &&
+      !_hasTextWithoutSpeakers(recording, version)) {
     return structuredTurns.map(_formatSpeakerTurnForCopy).join('\n\n');
   }
-  return recording.parts
-      .map((part) => part.text(version, useLocalFallback: false)?.trim())
-      .whereType<String>()
-      .where((text) => text.isNotEmpty)
-      .join('\n\n');
+  return [
+    for (final part in recording.parts)
+      if (_speakerTurnsFor(part, version) case final turns
+          when turns.isNotEmpty)
+        ...turns.map(_formatSpeakerTurnForCopy)
+      else if (part.text(version, useLocalFallback: false)?.trim()
+          case final String text when text.isNotEmpty)
+        text,
+  ].join('\n\n');
 }
 
 class QuickRecordingTranscriptScreen extends StatefulWidget {
@@ -182,18 +191,24 @@ class _QuickRecordingTranscriptScreenState
     listenable: widget.library,
     builder: (context, _) {
       final recording = widget.library.byId(widget.id);
-      final segmentedVersions = RecordingTextVersion.values
-          .where(
-            (version) =>
-                recording?.parts.any((part) => part.hasText(version)) ?? false,
-          )
-          .toList();
+      final segmentedVersions =
+          (recording?.transcriptVersions ?? const <RecordingTextVersion>[])
+              .where(
+                (version) =>
+                    recording?.parts.any((part) => part.hasText(version)) ??
+                    false,
+              )
+              .toList();
       final currentVersion = segmentedVersions.contains(_version)
           ? _version
           : segmentedVersions.firstOrNull ?? _version;
       final structuredTurns = recording == null
           ? const <RecordingSpeakerTurn>[]
           : quickRecordingSpeakerTurns(recording, currentVersion);
+      final useSpeakerLayout =
+          recording != null &&
+          structuredTurns.isNotEmpty &&
+          !_hasTextWithoutSpeakers(recording, currentVersion);
       final transcript = recording == null
           ? ''
           : formatQuickRecordingCopyText(recording, currentVersion);
@@ -263,7 +278,7 @@ class _QuickRecordingTranscriptScreenState
                         key: ValueKey((currentVersion, structuredTurns.length)),
                         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                         children: [
-                          if (structuredTurns.isNotEmpty)
+                          if (useSpeakerLayout)
                             SelectableText.rich(
                               _buildRichTranscript(context, structuredTurns),
                             )

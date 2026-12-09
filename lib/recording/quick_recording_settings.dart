@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:mulit_ai_flutter/api/api_client.dart';
@@ -8,11 +10,19 @@ import 'package:mulit_ai_flutter/core/storefront_policy.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/ui/ios_style.dart';
+import 'package:mulit_ai_flutter/voice/voice_settings_screen.dart';
 
 String recordingCloudVoiceLabel(VoiceProviderConfig voice) =>
     voice.asrModel.trim().isEmpty
     ? voice.name
     : '${voice.name} · ${voice.asrModel}';
+
+RecordingTextVersion recordingCloudVersion(VoiceProviderConfig voice) =>
+    RecordingTextVersion.cloudModel(
+      providerId: voice.id,
+      model: voice.asrModel,
+      label: recordingCloudVoiceLabel(voice),
+    );
 
 enum RecordingTask { summary, correction }
 
@@ -21,6 +31,7 @@ class RecordingSettings {
 
   final ChatStore store;
   static const cloudKey = 'quick_recording_cloud_voice';
+  static const _asrDefaultsKey = 'quick_recording_asr_defaults';
   static const autoSpeakersKey = 'quick_recording_auto_speakers';
   static const _visibleVersionsKey = 'quick_recording_visible_versions';
   static String modelKey(RecordingTask task) =>
@@ -58,32 +69,64 @@ class RecordingSettings {
     return fallback == null ? null : (fallback, fallback.model);
   }
 
-  Future<List<VoiceProviderConfig>> cloudProviders() async =>
-      (await store.voiceProviders())
-          .where(
-            (item) =>
-                (item.asrModel.isNotEmpty ||
-                    item.protocol == VoiceProtocol.deepseek) &&
-                !StorefrontPolicy.instance.blocks(
-                  item.baseUrl,
-                  model: item.asrModel,
-                ),
-          )
-          .toList();
+  Future<List<VoiceProviderConfig>> cloudProviders() async {
+    final legacy = await store.setting(cloudKey);
+    final services = (await store.voiceProviders())
+        .where(
+          (item) =>
+              (item.asrModel.isNotEmpty ||
+                  item.protocol == VoiceProtocol.deepseek) &&
+              !StorefrontPolicy.instance.blocks(
+                item.baseUrl,
+                model: item.asrModel,
+              ),
+        )
+        .toList();
+    final prior = services.indexWhere((voice) => voice.id == legacy);
+    if (prior > 0) services.insert(0, services.removeAt(prior));
+    return services;
+  }
 
-  Future<VoiceProviderConfig?> cloudVoice() async {
-    final id = await store.setting(cloudKey);
-    return (await cloudProviders()).where((item) => item.id == id).firstOrNull;
+  Future<VoiceProviderConfig?> voiceFor(RecordingTextVersion version) async =>
+      (await cloudProviders())
+          .where((voice) => recordingCloudVersion(voice) == version)
+          .firstOrNull;
+
+  Future<List<RecordingAsrDefault>> asrDefaults() async {
+    final stored = await store.setting(_asrDefaultsKey);
+    if (stored == null) return const [];
+    try {
+      final entries = jsonDecode(stored);
+      if (entries is List) {
+        return entries.map(RecordingAsrDefault.fromJson).nonNulls.toList()
+          ..sort((a, b) => a.sinceMs.compareTo(b.sinceMs));
+      }
+    } on FormatException {
+      // A malformed preference should not prevent opening the archive.
+    }
+    return const [];
+  }
+
+  Future<List<RecordingAsrDefault>> saveDefaultAsr(
+    RecordingTextVersion model,
+  ) async {
+    final entries = await asrDefaults();
+    if (!model.isAsrModel ||
+        model == (entries.lastOrNull?.model ?? RecordingTextVersion.local)) {
+      return entries;
+    }
+    final updated = [
+      ...entries,
+      RecordingAsrDefault(DateTime.now().millisecondsSinceEpoch, model),
+    ];
+    await store.saveSetting(_asrDefaultsKey, jsonEncode(updated));
+    return updated;
   }
 
   Future<void> saveTextModel(RecordingTask task, ChatSelection? choice) =>
       choice == null
       ? store.deleteSetting(modelKey(task))
       : store.saveSetting(modelKey(task), choice.toJson());
-
-  Future<void> saveCloudVoice(VoiceProviderConfig? choice) => choice == null
-      ? store.deleteSetting(cloudKey)
-      : store.saveSetting(cloudKey, choice.id);
 
   Future<bool> autoIdentifySpeakers() async =>
       (await store.setting(autoSpeakersKey)) != '0';
@@ -116,6 +159,65 @@ class RecordingSettings {
   );
 }
 
+Future<({RecordingTextVersion? model, bool configure})?> chooseRecordingAsr(
+  BuildContext context, {
+  required List<VoiceProviderConfig> services,
+  required bool choosingDefault,
+  required RecordingTextVersion selected,
+}) => showAppModalPopup<({RecordingTextVersion? model, bool configure})>(
+  context: context,
+  builder: (sheet) => CupertinoActionSheet(
+    title: Text(
+      T(
+        choosingDefault ? 'i18n.quick_default_asr' : 'i18n.quick_recording_asr',
+      ),
+    ),
+    message: Text(
+      T(
+        choosingDefault
+            ? 'i18n.quick_default_asr_hint'
+            : 'i18n.quick_choose_asr_hint',
+      ),
+    ),
+    actions: [
+      if (!choosingDefault)
+        CupertinoActionSheetAction(
+          onPressed: () =>
+              Navigator.pop(sheet, (model: null, configure: false)),
+          child: Text(T('i18n.quick_use_original_asr')),
+        ),
+      for (final version in [
+        if (supportsSenseVoice) ...[
+          RecordingTextVersion.local,
+          RecordingTextVersion.qwen,
+        ],
+        ...services.map(recordingCloudVersion),
+      ])
+        CupertinoActionSheetAction(
+          isDefaultAction: selected == version,
+          onPressed: () =>
+              Navigator.pop(sheet, (model: version, configure: false)),
+          child: Text(
+            F(
+              version.isCloudModel
+                  ? 'i18n.quick_asr_cloud_option'
+                  : 'i18n.quick_asr_local_option',
+              [version.modelLabel],
+            ),
+          ),
+        ),
+      CupertinoActionSheetAction(
+        onPressed: () => Navigator.pop(sheet, (model: null, configure: true)),
+        child: Text(T('i18n.offline_model_go_voice_settings')),
+      ),
+    ],
+    cancelButton: CupertinoActionSheetAction(
+      onPressed: () => Navigator.pop(sheet),
+      child: Text(T('i18n.cancel')),
+    ),
+  ),
+);
+
 class QuickRecordingSettingsScreen extends StatefulWidget {
   const QuickRecordingSettingsScreen({super.key, this.settings});
 
@@ -131,7 +233,6 @@ class _QuickRecordingSettingsScreenState
   late final RecordingSettings _settings =
       widget.settings ?? RecordingSettings(ChatStore.instance);
   final _labels = <RecordingTask, String>{};
-  String? _cloud;
   bool _autoSpeakers = true;
 
   @override
@@ -153,12 +254,10 @@ class _QuickRecordingSettingsScreenState
         _ => T('i18n.quick_recording_choose_model'),
       };
     }
-    final cloud = await _settings.cloudVoice();
     final autoSpeakers = await _settings.autoIdentifySpeakers();
     if (mounted) {
       setState(() {
         _labels.addAll(labels);
-        _cloud = cloud == null ? null : recordingCloudVoiceLabel(cloud);
         _autoSpeakers = autoSpeakers;
       });
     }
@@ -242,19 +341,6 @@ class _QuickRecordingSettingsScreenState
     }
   }
 
-  Future<void> _pickCloud() async {
-    final services = await _settings.cloudProviders();
-    if (!mounted) return;
-    final choice = await chooseRecordingCloudVoice(
-      context,
-      services,
-      allowClear: _cloud != null,
-    );
-    if (choice == null) return;
-    await _settings.saveCloudVoice(choice.cleared ? null : choice.voice);
-    await _load();
-  }
-
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: IosColors.background,
@@ -282,9 +368,11 @@ class _QuickRecordingSettingsScreenState
                 onTap: () => _pickText(RecordingTask.correction),
               ),
               IosRow(
-                title: T('i18n.quick_cloud_model'),
-                subtitle: _cloud ?? T('i18n.not_set'),
-                onTap: _pickCloud,
+                title: T('i18n.voice_services'),
+                onTap: () => Navigator.push<void>(
+                  context,
+                  appPageRoute(builder: (_) => const VoiceSettingsScreen()),
+                ),
               ),
             ],
           ),
@@ -311,44 +399,3 @@ class _QuickRecordingSettingsScreenState
     ),
   );
 }
-
-class RecordingCloudVoiceChoice {
-  const RecordingCloudVoiceChoice._(this.voice, this.cleared);
-
-  const RecordingCloudVoiceChoice.selected(VoiceProviderConfig voice)
-    : this._(voice, false);
-  const RecordingCloudVoiceChoice.clear() : this._(null, true);
-
-  final VoiceProviderConfig? voice;
-  final bool cleared;
-}
-
-Future<RecordingCloudVoiceChoice?> chooseRecordingCloudVoice(
-  BuildContext context,
-  List<VoiceProviderConfig> services, {
-  bool allowClear = false,
-}) => showAppModalPopup<RecordingCloudVoiceChoice>(
-  context: context,
-  builder: (context) => CupertinoActionSheet(
-    title: Text(T('i18n.quick_cloud_model')),
-    message: services.isEmpty ? Text(T('i18n.quick_cloud_configure')) : null,
-    actions: [
-      if (allowClear)
-        CupertinoActionSheetAction(
-          onPressed: () =>
-              Navigator.pop(context, const RecordingCloudVoiceChoice.clear()),
-          child: Text(T('i18n.quick_clear_selection')),
-        ),
-      for (final voice in services)
-        CupertinoActionSheetAction(
-          onPressed: () =>
-              Navigator.pop(context, RecordingCloudVoiceChoice.selected(voice)),
-          child: Text(recordingCloudVoiceLabel(voice)),
-        ),
-    ],
-    cancelButton: CupertinoActionSheetAction(
-      onPressed: () => Navigator.pop(context),
-      child: Text(T('i18n.cancel')),
-    ),
-  ),
-);

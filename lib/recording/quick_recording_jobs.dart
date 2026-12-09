@@ -4,9 +4,9 @@ import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_settings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
-import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
 
@@ -132,54 +132,50 @@ class QuickRecordingJobs extends ChangeNotifier {
     required VoiceProviderConfig voice,
     required String apiKey,
     VoiceClient Function(VoiceProviderConfig, String)? clientFactory,
-  }) => _run(
-    id,
-    AppTaskKind.cloudTranscription,
-    version: RecordingTextVersion.cloud,
-    failureKey: 'i18n.quick_cloud_failed',
-    needsAudio: true,
-    work: (job) => cloudTranscribeQuickRecording(
-      parts: parts,
-      voice: voice,
-      apiKey: apiKey,
-      loadPcm: (index) => _library.audioSamples(id, index),
-      canceled: () => job.canceled,
-      clientChanged: (client) => job.voiceClient = client,
-      onProgress: job.activity.updateClips,
-      save: (batch) =>
-          _library.saveEdition(id, RecordingTextVersion.cloud, batch),
-      saveFailure: (index) => _library.saveCloudFailure(id, index),
-      clientFactory: clientFactory,
-    ),
-  );
+  }) {
+    final version = recordingCloudVersion(voice);
+    return _run(
+      id,
+      AppTaskKind.cloudTranscription,
+      version: version,
+      label: () => F('i18n.quick_asr_task', [version.modelLabel]),
+      failureKey: 'i18n.quick_cloud_failed',
+      needsAudio: true,
+      work: (job) => cloudTranscribeQuickRecording(
+        parts: parts,
+        voice: voice,
+        apiKey: apiKey,
+        loadPcm: (index) => _library.audioSamples(id, index),
+        canceled: () => job.canceled,
+        clientChanged: (client) => job.voiceClient = client,
+        onProgress: job.activity.updateClips,
+        save: (batch) => _library.saveEdition(id, version, batch),
+        saveFailure: (index) =>
+            _library.saveCloudFailure(id, index, version: version),
+        clientFactory: clientFactory,
+      ),
+    );
+  }
 
-  Future<void> qwenTranscribe({
+  Future<void> localTranscribe({
     required QuickRecording recording,
     required List<QuickRecordingPart> parts,
-    required Future<bool> Function() autoIdentifySpeakers,
+    required RecordingTextVersion version,
   }) => _run(
     recording.id,
     AppTaskKind.localTranscription,
-    version: RecordingTextVersion.qwen,
-    failureKey: 'i18n.quick_qwen_failed',
+    version: version,
+    failureKey: version == RecordingTextVersion.qwen
+        ? 'i18n.quick_qwen_failed'
+        : 'i18n.transcription_failed_try_again',
     needsAudio: true,
-    label: () => T('i18n.quick_qwen_retranscribe'),
+    manualLocalAsr: version,
+    label: () => F('i18n.quick_asr_task', [version.modelLabel]),
     work: (job) async {
       final id = recording.id;
-      if (recording.canTranscribeSpeakers && !recording.hasSpeakerSegments) {
-        final statuses = await SystemVoice.offlineModelStatuses();
-        var autoSpeakers = true;
-        try {
-          autoSpeakers = await autoIdentifySpeakers();
-        } catch (_) {}
-        if (job.canceled) return;
-        if (statuses[OfflineModelPack.speakers]?.installed == true &&
-            autoSpeakers) {
-          job.activity.update(status: () => T('i18n.quick_speakers_analyzing'));
-          await _library.ensureSpeakerSegments(id);
-          if (job.canceled) return;
-        }
-      }
+      final model = version == RecordingTextVersion.qwen
+          ? qwenVoiceId
+          : senseVoiceId;
       final current = _library.byId(id) ?? recording;
       final indices = parts.map((part) => part.index).toSet();
       final eligible = current.parts
@@ -194,14 +190,13 @@ class QuickRecordingJobs extends ChangeNotifier {
         throw VoiceException(T('i18n.quick_cloud_no_audio'));
       }
       if (!current.hasSpeakerSegments) {
-        await qwenTranscribeQuickRecording(
+        await transcribeLocalQuickRecording(
           parts: eligible,
           transcribe: (index) =>
-              _library.transcribeClip(id, index, model: qwenVoiceId),
+              _library.transcribeClip(id, index, model: model),
           canceled: () => job.canceled,
           onProgress: job.activity.updateClips,
-          save: (batch) =>
-              _library.saveEdition(id, RecordingTextVersion.qwen, batch),
+          save: (batch) => _library.saveEdition(id, version, batch),
         );
         return;
       }
@@ -210,21 +205,30 @@ class QuickRecordingJobs extends ChangeNotifier {
       for (final part in eligible) {
         if (job.canceled) return;
         final segments = current.speakerSegmentsForPart(part.index);
-        final turns = segments.isEmpty
-            ? const <RecordingSpeakerTurn>[]
-            : await _library.transcribeClipSegments(
-                id,
-                part.index,
-                segments: segments,
-                model: qwenVoiceId,
-              );
-        if (job.canceled) return;
-        await _library.saveSpeakerTurns(
-          id,
-          RecordingTextVersion.qwen,
-          part.index,
-          turns ?? const [],
-        );
+        if (segments.isEmpty) {
+          final text = await _library.transcribeClip(
+            id,
+            part.index,
+            model: model,
+          );
+          if (job.canceled) return;
+          if (text == null) {
+            throw const FormatException('Missing offline transcript');
+          }
+          await _library.saveEdition(id, version, {part.index: text});
+        } else {
+          final turns = await _library.transcribeClipSegments(
+            id,
+            part.index,
+            segments: segments,
+            model: model,
+          );
+          if (job.canceled) return;
+          if (turns == null) {
+            throw const FormatException('Missing speaker transcript');
+          }
+          await _library.saveSpeakerTurns(id, version, part.index, turns);
+        }
         job.activity.updateClips(++done, eligible.length);
       }
     },
@@ -239,11 +243,16 @@ class QuickRecordingJobs extends ChangeNotifier {
     String Function()? label,
     bool needsAudio = false,
     bool modelErrorSettings = false,
+    RecordingTextVersion? manualLocalAsr,
   }) async {
     final recording = _library.byId(id);
     if (_running.containsKey(id) ||
         recording == null ||
         (needsAudio && !recording.hasAudio)) {
+      return;
+    }
+    if (manualLocalAsr != null &&
+        !_library.beginManualLocalAsr(id, manualLocalAsr)) {
       return;
     }
     final job = _RecordingOperation(needsAudio: needsAudio);
@@ -275,6 +284,9 @@ class QuickRecordingJobs extends ChangeNotifier {
     } finally {
       job.activity.finish();
       _running.remove(id);
+      if (manualLocalAsr != null) {
+        _library.endManualLocalAsr(id, manualLocalAsr);
+      }
       if (!job.canceled && result != null && _library.byId(id) != null) {
         _results[id] = result;
       }

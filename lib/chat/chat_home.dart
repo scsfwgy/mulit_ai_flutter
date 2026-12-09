@@ -1078,14 +1078,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   }
 
   Future<void> _openQuickRecordings(BuildContext origin) async {
-    final statuses = await SystemVoice.offlineModelStatuses();
     if (!mounted || !origin.mounted) return;
-    if (statuses[OfflineModelPack.senseVoice]?.installed != true) {
-      await promptOfflineModelVoiceSettings(origin, [
-        T('i18n.offline_model_sensevoice_title'),
-      ]);
-      return;
-    }
     _closeTopics();
     await _pushRoute<void>(
       appPageRoute(

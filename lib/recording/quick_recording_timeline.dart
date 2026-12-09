@@ -44,7 +44,8 @@ sealed class QuickTimelineItem {
 }
 
 class TimelinePartItem extends QuickTimelineItem {
-  TimelinePartItem(this.part) : super(part.offsetMs, part.offsetMs + part.durationMs);
+  TimelinePartItem(this.part)
+    : super(part.offsetMs, part.offsetMs + part.durationMs);
 
   final QuickRecordingPart part;
 }
@@ -80,7 +81,10 @@ bool _canMergeAsSilence(QuickRecordingPart part) =>
     (part.transcript?.trim().isEmpty ?? true) &&
     (part.qwen?.trim().isEmpty ?? true) &&
     (part.corrected?.trim().isEmpty ?? true) &&
-    (part.cloud?.trim().isEmpty ?? true);
+    (part.cloud?.trim().isEmpty ?? true) &&
+    part.cloudEditions.values.every(
+      (edition) => edition.text?.trim().isNotEmpty != true,
+    );
 
 List<QuickTimelineItem> buildQuickRecordingTimeline(QuickRecording recording) {
   final items = <QuickTimelineItem>[];
@@ -105,9 +109,7 @@ List<QuickTimelineItem> buildQuickRecordingTimeline(QuickRecording recording) {
   QuickRecordingPart? previous;
   for (final part in recording.parts) {
     if (previous != null) {
-      final missing = [
-        for (var i = previous.index + 1; i < part.index; i++) i,
-      ];
+      final missing = [for (var i = previous.index + 1; i < part.index; i++) i];
       if (missing.isNotEmpty) {
         flushSilence();
         items.add(
