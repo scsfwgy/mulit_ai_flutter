@@ -547,6 +547,9 @@ void main() {
       library.retry(_id);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('正在处理 2 项任务'), findsOneWidget);
+      await tester.tap(find.text('正在处理 2 项任务'));
+      await tester.pump();
       expect(find.text('本机转写 · SenseVoiceSmall'), findsOneWidget);
       expect(find.text('云端转写'), findsWidgets);
       expect(find.text('2/3 段'), findsOneWidget);

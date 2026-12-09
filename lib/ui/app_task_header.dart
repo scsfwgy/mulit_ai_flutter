@@ -15,7 +15,6 @@ class AppTaskHeader extends StatefulWidget {
 }
 
 class _AppTaskHeaderState extends State<AppTaskHeader> {
-  static const _previewLimit = 2;
   bool _expanded = false;
 
   @override
@@ -26,8 +25,8 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
       child: widget.child,
       builder: (context, child) {
         final active = tasks.active;
-        final hiddenCount = active.length - _previewLimit;
-        if (hiddenCount <= 0) _expanded = false;
+        final canExpand = active.length > 1;
+        if (!canExpand) _expanded = false;
         return Column(
           children: [
             if (active.isNotEmpty)
@@ -39,35 +38,59 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Column(
                       children: [
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight: MediaQuery.sizeOf(context).height * .32,
-                          ),
-                          child: SingleChildScrollView(
-                            child: Column(
-                              children: [
-                                for (final task
-                                    in _expanded
-                                        ? active
-                                        : active.take(_previewLimit))
-                                  _TaskRow(key: ObjectKey(task), task: task),
-                              ],
+                        if (canExpand)
+                          Semantics(
+                            expanded: _expanded,
+                            child: CupertinoButton(
+                              minimumSize: const Size(44, 44),
+                              padding: EdgeInsets.zero,
+                              onPressed: () =>
+                                  setState(() => _expanded = !_expanded),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    CupertinoIcons.list_bullet,
+                                    size: 16,
+                                    color: IosColors.blue,
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      F('i18n.app_task_running_count', [
+                                        active.length,
+                                      ]),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: IosColors.label,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    _expanded
+                                        ? CupertinoIcons.chevron_up
+                                        : CupertinoIcons.chevron_down,
+                                    color: IosColors.blue,
+                                    size: 14,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                        if (hiddenCount > 0)
-                          CupertinoButton(
-                            minimumSize: const Size(44, 34),
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            onPressed: () =>
-                                setState(() => _expanded = !_expanded),
-                            child: Text(
-                              _expanded
-                                  ? T('i18n.app_task_collapse')
-                                  : F('i18n.app_task_more', [hiddenCount]),
-                              style: TextStyle(
-                                color: IosColors.blue,
-                                fontSize: 12,
+                        if (!canExpand || _expanded)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight:
+                                  MediaQuery.sizeOf(context).height * .32,
+                            ),
+                            child: SingleChildScrollView(
+                              child: Column(
+                                children: [
+                                  for (final task in active)
+                                    _TaskRow(key: ObjectKey(task), task: task),
+                                ],
                               ),
                             ),
                           ),

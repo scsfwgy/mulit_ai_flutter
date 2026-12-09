@@ -64,8 +64,10 @@ void main() {
   );
 
   testWidgets(
-    'previews two tasks and keeps overlapping instances independent',
+    'collapses two or more tasks into one row and keeps each task independent',
     (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final tasks = AppTasks();
       addTearDown(tasks.dispose);
       var cancels = 0;
@@ -75,30 +77,41 @@ void main() {
         AppTaskKind.cloudTranscription,
         onCancel: () => cancels++,
       )..updateClips(0, 4);
-      final otherCloud = tasks.start(
-        AppTaskKind.cloudTranscription,
-        label: () => 'Cloud B',
-      )..updateClips(2, 5);
-
       await tester.pumpWidget(
         MaterialApp(
           builder: (_, child) => AppTaskHeader(tasks: tasks, child: child!),
           home: const Scaffold(body: Text('Page content')),
         ),
       );
-      expect(find.text('Page content'), findsOneWidget);
+      final page = find.text('Page content');
+      final collapsedTop = tester.getTopLeft(page).dy;
+      expect(collapsedTop, 44);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('正在处理 2 项任务'), findsOneWidget);
+      await tester.tap(find.text('正在处理 2 项任务'));
+      await tester.pump();
+      expect(tester.getTopLeft(page).dy, greaterThan(collapsedTop));
       expect(find.text('本机转写'), findsOneWidget);
       expect(find.text('1/3 段'), findsOneWidget);
       expect(find.text('云端转写'), findsOneWidget);
       expect(find.text('0/4 段'), findsOneWidget);
       expect(find.text('Cloud B'), findsNothing);
 
-      await tester.tap(find.text('另有 1 项任务'));
+      await tester.tap(find.text('正在处理 2 项任务'));
+      await tester.pump();
+      expect(tester.getTopLeft(page).dy, collapsedTop);
+      expect(find.text('本机转写'), findsNothing);
+
+      final otherCloud = tasks.start(
+        AppTaskKind.cloudTranscription,
+        label: () => 'Cloud B',
+      )..updateClips(2, 5);
+      await tester.pump();
+      expect(find.text('正在处理 3 项任务'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await tester.tap(find.text('正在处理 3 项任务'));
       await tester.pump();
       expect(find.text('2/5 段'), findsOneWidget);
-      await tester.tap(find.text('收起任务'));
-      await tester.pump();
-      expect(find.text('Cloud B'), findsNothing);
 
       await tester.tap(find.text('取消'));
       await tester.pump();
@@ -109,9 +122,13 @@ void main() {
       await tester.pump();
       expect(find.text('Cloud B'), findsOneWidget);
       expect(find.text('4/4 段'), findsNothing);
-      expect(find.text('另有 1 项任务'), findsNothing);
+      expect(find.text('正在处理 2 项任务'), findsOneWidget);
 
       local.finish();
+      await tester.pump();
+      expect(find.text('正在处理 2 项任务'), findsNothing);
+      expect(find.text('Cloud B'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
       otherCloud.finish();
       await tester.pump();
       expect(find.byType(LinearProgressIndicator), findsNothing);
