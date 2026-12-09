@@ -9,6 +9,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class WatchQuickRecordingTest {
     @get:Rule
@@ -91,6 +93,53 @@ class WatchQuickRecordingTest {
             assertEquals(1, recovered.partCount)
             assertEquals(15_000, recovered.recordedMs)
             assertEquals(2, recovered.revision)
+        } finally {
+            recorder.shutdown()
+        }
+    }
+
+    @Test
+    fun shortNewRecordingsStayOnWatchAndAreDeletedOnFinish() {
+        val root = tempFolder.newFolder("quick_recordings")
+        val id = "7BD5B0EB-587A-4485-B4BD-87D971B0F915"
+        val dir = WatchQuickRecordingWire.directory(root, id).apply { mkdirs() }
+        val startedAt = 1_796_690_000_000L
+        val paused = WatchQuickRecordingState(
+            id, startedAt, 2, WatchQuickRecordingState.Phase.PAUSED, 1, 4_999,
+            deferSyncUntilMinimumDuration = true,
+        )
+        WatchQuickRecordingWire.saveAtomically(File(dir, "state.json"), paused.toJsonBytes())
+        val audio = byteArrayOf(1, 2, 3)
+        val part = WatchQuickRecordingPart(id, 0, startedAt, startedAt, 4_999, WatchQuickRecordingWire.sha256(audio))
+        WatchQuickRecordingWire.saveAtomically(File(dir, part.audioName), audio)
+        WatchQuickRecordingWire.saveAtomically(File(dir, part.manifestName), part.toJsonBytes())
+
+        val synced = CountDownLatch(1)
+        var syncAttempts = 0
+        val transport = object : WatchQuickRecording.SyncTransport {
+            override fun sendStatus(state: WatchQuickRecordingState): Boolean {
+                syncAttempts++
+                return true
+            }
+
+            override fun sendPart(audio: File, part: WatchQuickRecordingPart): Boolean {
+                syncAttempts++
+                return true
+            }
+        }
+        val recorder = WatchQuickRecording(root, transport) { synced.countDown() }
+        try {
+            assertFalse(paused.copy(recordedMs = 5_000).isBelowSyncMinimum)
+            assertFalse(paused.copy(deferSyncUntilMinimumDuration = false).isBelowSyncMinimum)
+            recorder.sync()
+            assertTrue(synced.await(5, TimeUnit.SECONDS))
+            assertEquals(0, syncAttempts)
+            assertEquals(paused, recorder.state)
+            assertTrue(dir.isDirectory)
+
+            recorder.finish()
+            assertFalse(recorder.isActive)
+            assertFalse(dir.exists())
         } finally {
             recorder.shutdown()
         }

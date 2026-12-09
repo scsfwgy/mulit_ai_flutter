@@ -51,7 +51,10 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   }) : _backend = backend ?? RecordClipBackend(),
        // ignore: prefer_initializing_formals
        _clipDuration = clipDuration,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _elapsedTimeMs = now == null
+           ? _monotonicMilliseconds()
+           : (() => now().millisecondsSinceEpoch);
 
   static final QuickRecordingPhoneRecorder instance =
       QuickRecordingPhoneRecorder();
@@ -60,9 +63,15 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     r'^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$',
   );
 
+  static int Function() _monotonicMilliseconds() {
+    final clock = Stopwatch()..start();
+    return () => clock.elapsedMilliseconds;
+  }
+
   final QuickRecordingClipBackend _backend;
   final Duration _clipDuration;
   final DateTime Function() _now;
+  final int Function() _elapsedTimeMs;
 
   PhoneQuickRecordingPhase _phase = PhoneQuickRecordingPhase.idle;
   String? _activeId;
@@ -71,7 +80,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   int _revision = 0;
   int _partCount = 0;
   int _recordedMs = 0;
-  DateTime? _clipStartedAt;
+  int? _clipStartedAtMs;
   String? _error;
   Timer? _rotateTimer;
   Timer? _ticker;
@@ -86,8 +95,9 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   String? get error => _error;
 
   int get elapsedMs {
-    final clipMs = (isRecording && _clipStartedAt != null)
-        ? _now().difference(_clipStartedAt!).inMilliseconds.clamp(0, 60000)
+    final startedAtMs = _clipStartedAtMs;
+    final clipMs = (isRecording && startedAtMs != null)
+        ? (_elapsedTimeMs() - startedAtMs).clamp(0, 60000)
         : 0;
     return _recordedMs + clipMs;
   }
@@ -203,19 +213,19 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     final id = _activeId;
     final dir = _activeDir!;
     if (_phase == PhoneQuickRecordingPhase.recording) {
-      await _sealCurrentClip(nextPhase: 'finished');
+      await _sealCurrentClip();
+    }
+    final discard = _recordedMs < minimumQuickRecordingDurationMs;
+    if (discard) {
+      if (await dir.exists()) await dir.delete(recursive: true);
     } else {
       _revision++;
       await _writeState('finished');
     }
-    final empty = _partCount == 0;
     _clearActiveState();
-    if (empty && await dir.exists()) {
-      await dir.delete(recursive: true);
-    }
     notifyListeners();
     await _library?.refresh();
-    return empty ? null : id;
+    return discard ? null : id;
   });
 
   Future<void> recoverInterrupted(QuickRecordingLibrary library) => _enqueue(
@@ -245,7 +255,6 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
         if (await capturing.exists()) {
           await capturing.delete();
         }
-        final createdAt = (state['createdAt'] as num?)?.toInt() ?? 0;
         var partCount = 0;
         var recordedMs = 0;
         await for (final item in entry.list(followLinks: false)) {
@@ -265,8 +274,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
                   durationMs != null &&
                   durationMs > 0) {
                 partCount = partCount > idx + 1 ? partCount : idx + 1;
-                final endOffset = (startedAt - createdAt) + durationMs;
-                if (endOffset > recordedMs) recordedMs = endOffset;
+                recordedMs += durationMs;
               }
             }
           } catch (_) {}
@@ -295,8 +303,8 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     if (await capturing.exists()) {
       await capturing.delete();
     }
-    _clipStartedAt = _now();
     await _backend.start(capturing.path);
+    _clipStartedAtMs = _elapsedTimeMs();
     _rotateTimer?.cancel();
     _rotateTimer = Timer(_clipDuration, () {
       unawaited(
@@ -313,25 +321,25 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     });
   }
 
-  Future<void> _sealCurrentClip({required String nextPhase}) async {
+  Future<void> _sealCurrentClip({String? nextPhase}) async {
     final dir = _activeDir;
     final id = _activeId;
     if (dir == null || id == null) return;
+    final startedAtMs = _clipStartedAtMs;
+    final elapsedClip = startedAtMs == null
+        ? 0
+        : (_elapsedTimeMs() - startedAtMs).clamp(1, 40000);
     final stoppedPath = await _backend.stop();
     final capturing = File(
       stoppedPath != null && stoppedPath.isNotEmpty
           ? stoppedPath
           : p.join(dir.path, 'capturing.m4a'),
     );
-    final startedAt = _clipStartedAt;
-    _clipStartedAt = null;
-    final elapsedClip = startedAt == null
-        ? 1000
-        : _now().difference(startedAt).inMilliseconds.clamp(1, 40000);
+    _clipStartedAtMs = null;
 
     if (await capturing.exists()) {
       final bytes = await capturing.readAsBytes();
-      if (bytes.isNotEmpty && bytes.length <= 4 * 1024 * 1024) {
+      if (elapsedClip > 0 && bytes.isNotEmpty && bytes.length <= 4 * 1024 * 1024) {
         final index = _partCount;
         final checksum = sha256.convert(bytes).toString();
         final audioFile = File(p.join(dir.path, 'part-$index.m4a'));
@@ -355,8 +363,10 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
         await capturing.delete();
       }
     }
-    _revision++;
-    await _writeState(nextPhase);
+    if (nextPhase != null) {
+      _revision++;
+      await _writeState(nextPhase);
+    }
   }
 
   Future<void> _writeState(String phase) async {
@@ -406,7 +416,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     _revision = 0;
     _partCount = 0;
     _recordedMs = 0;
-    _clipStartedAt = null;
+    _clipStartedAtMs = null;
   }
 
   @override

@@ -151,6 +151,8 @@ String formatSpeakerTurnsText(List<RecordingSpeakerTurn> turns) => [
 
 enum QuickRecordingPhase { recording, paused, interrupted, finished }
 
+const minimumQuickRecordingDurationMs = 5000;
+
 enum RecordingTextVersion { local, qwen, corrected, cloud }
 
 class RecordingActivity {
@@ -730,6 +732,30 @@ class QuickRecordingLibrary extends ChangeNotifier {
     parts.sort((a, b) => a.index.compareTo(b.index));
     final expected = state?['partCount'];
     final minimum = parts.isEmpty ? 0 : parts.last.index + 1;
+    final recordedMs = state?['recordedMs'];
+    // Watch status can arrive before its audio.
+    if (phase == QuickRecordingPhase.finished &&
+        (state?['id'] == null || state?['id'] == id) &&
+        expected is int &&
+        expected == parts.length &&
+        (recordedMs == null ||
+            (recordedMs is int &&
+                recordedMs >= 0 &&
+                recordedMs < minimumQuickRecordingDurationMs)) &&
+        parts.asMap().entries.every(
+          (entry) => entry.key == entry.value.index,
+        ) &&
+        parts.fold(0, (total, part) => total + part.durationMs) <
+            minimumQuickRecordingDurationMs) {
+      try {
+        await _deleteRecording(id);
+        return null;
+      } on PlatformException {
+        // Retain the entry and retry on the next refresh if storage is unavailable.
+      } on MissingPluginException {
+        // This platform does not provide native recording storage.
+      }
+    }
     final segmentsJson = await _readJson(
       File(p.join(folder.path, 'speaker-segments.json')),
     );
@@ -792,6 +818,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
       return;
     }
     for (final recording in recordings) {
+      if (recording.durationMs < minimumQuickRecordingDurationMs) continue;
       for (final part in recording.parts) {
         final key = (recording.id, part.index);
         if (part.hasAudio &&
@@ -1013,11 +1040,15 @@ class QuickRecordingLibrary extends ChangeNotifier {
   }
 
   Future<void> delete(String id) async {
+    await _deleteRecording(id);
+    await refresh();
+  }
+
+  Future<void> _deleteRecording(String id) async {
     await channel.invokeMethod<void>('delete', {'id': id});
     _failed.removeWhere((part) => part.$1 == id);
     _speakerFailed.remove(id);
     _manualSpeakerIds.remove(id);
-    await refresh();
   }
 
   Future<void> deleteAudio(String id) async {

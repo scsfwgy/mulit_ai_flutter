@@ -26,6 +26,20 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(application.isIdleTimerDisabled)
   }
 
+  func testWatchShortRecordingPolicyPreservesLegacySyncAndFiveSecondRecordings() throws {
+    let legacy = QuickRecordingState(
+      id: UUID().uuidString, createdAt: 1, revision: 1, phase: .paused,
+      partCount: 1, recordedMs: 4_999
+    )
+    let saved = try JSONEncoder().encode(legacy)
+    var current = try JSONDecoder().decode(QuickRecordingState.self, from: saved)
+    XCTAssertFalse(current.isBelowSyncMinimum)
+    current.deferSyncUntilMinimumDuration = true
+    XCTAssertTrue(current.isBelowSyncMinimum)
+    current.recordedMs = 5_000
+    XCTAssertFalse(current.isBelowSyncMinimum)
+  }
+
   func testQuickRecordingInboxDeduplicatesAndRejectsCorruptClips() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

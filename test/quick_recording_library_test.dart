@@ -20,6 +20,7 @@ Future<void> _part(
   String? cloud,
   List<Map<String, Object?>>? spans,
   int offsetMs = -1,
+  int durationMs = 25000,
   bool createAudio = true,
 }) async {
   if (createAudio) {
@@ -31,7 +32,7 @@ Future<void> _part(
       'index': index,
       'createdAt': _start,
       'startedAt': _start + (offsetMs >= 0 ? offsetMs : index * 25000),
-      'durationMs': 25000,
+      'durationMs': durationMs,
     }),
   );
   if (text != null) {
@@ -68,6 +69,53 @@ void main() {
     messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, null);
     await root.delete(recursive: true);
   });
+
+  test(
+    'deletes only complete, finished recordings shorter than five seconds',
+    () async {
+      final state = File('${folder.path}/state.json');
+      Future<void> saveState(String phase, int partCount) =>
+          state.writeAsString(
+            jsonEncode({
+              'createdAt': _start,
+              'phase': phase,
+              'partCount': partCount,
+            }),
+          );
+      final deleted = <String>[];
+      messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+        call,
+      ) async {
+        expect(call.method, 'delete');
+        deleted.add(call.arguments['id'] as String);
+        await folder.delete(recursive: true);
+        return null;
+      });
+
+      await _part(folder, 0, durationMs: 2499, text: '第一段');
+      for (final phase in ['recording', 'paused', 'interrupted']) {
+        await saveState(phase, 1);
+        await library.refresh();
+        expect(library.recordings.single.durationMs, 2499);
+      }
+      await saveState('finished', 2);
+      await library.refresh();
+      expect(library.recordings.single.waitingForWatch, isTrue);
+      expect(deleted, isEmpty);
+
+      // A gap between clips does not count towards the duration.
+      await _part(folder, 1, durationMs: 2501, offsetMs: 30000);
+      await library.refresh();
+      expect(library.recordings.single.durationMs, 5000);
+      expect(deleted, isEmpty);
+
+      await _part(folder, 1, durationMs: 2500, offsetMs: 30000);
+      await library.refresh();
+      expect(deleted, [_id]);
+      expect(library.recordings, isEmpty);
+      expect(await folder.exists(), isFalse);
+    },
+  );
 
   test(
     'out-of-order clips preserve their offsets and show the missing clip',

@@ -12,6 +12,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -164,7 +165,9 @@ class QuickRecordingStorage(val root: File) {
             }
             writeAtomically(File(tombstones, id), ByteArray(0))
             val dir = directory(id)
-            if (dir.exists()) dir.deleteRecursively()
+            if (dir.exists() && !dir.deleteRecursively()) {
+                throw IOException("Cannot delete recording directory")
+            }
         }
     }
 

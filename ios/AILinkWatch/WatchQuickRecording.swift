@@ -233,7 +233,8 @@ final class WatchQuickRecording: ObservableObject {
     let capture = AVAudioEngine()
     let new = state ?? QuickRecordingState(
       id: UUID().uuidString, createdAt: QuickRecordingWire.timestamp(),
-      revision: 0, phase: .paused, partCount: 0, recordedMs: 0
+      revision: 0, phase: .paused, partCount: 0, recordedMs: 0,
+      deferSyncUntilMinimumDuration: true
     )
     do {
       let directory = QuickRecordingWire.directory(new.id)
@@ -313,7 +314,11 @@ final class WatchQuickRecording: ObservableObject {
     if isRecording { pause() }
     guard let state else { return }
     do {
-      try save(state, phase: .finished)
+      if state.isBelowSyncMinimum {
+        try FileManager.default.removeItem(at: QuickRecordingWire.directory(state.id))
+      } else {
+        try save(state, phase: .finished)
+      }
       self.state = nil
       elapsedBeforeStart = 0
       storageError = false
@@ -422,13 +427,14 @@ final class WatchQuickRecording: ObservableObject {
     }
     var pending = false
     for directory in folders() {
-      let saved = QuickRecordingWire.read(directory.appendingPathComponent("state.json"), as: QuickRecordingState.self)
+      guard let saved = QuickRecordingWire.read(directory.appendingPathComponent("state.json"), as: QuickRecordingState.self),
+            saved.isValid, !saved.isBelowSyncMinimum else { continue }
       let sealed = parts(in: directory)
-      if let saved, saved.isValid, (lastSentStates[saved.id] ?? -1) < saved.revision,
+      if (lastSentStates[saved.id] ?? -1) < saved.revision,
          !queuedStates.contains(where: { $0.id == saved.id && $0.revision == saved.revision }),
          let data = try? JSONEncoder().encode(saved) {
         session.transferUserInfo(["kind": QuickRecordingWire.status, "recording": data])
-      } else if let saved, saved.phase == .finished, sealed.isEmpty,
+      } else if saved.phase == .finished, sealed.isEmpty,
                 lastSentStates[saved.id] == saved.revision {
         try? FileManager.default.removeItem(at: directory)
         lastSentStates.removeValue(forKey: saved.id)

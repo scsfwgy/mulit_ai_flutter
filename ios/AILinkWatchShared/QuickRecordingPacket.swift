@@ -69,6 +69,12 @@ struct QuickRecordingState: Codable {
   var phase: Phase
   var partCount: Int
   var recordedMs: Int
+  // Older sessions may already have published their status to the phone.
+  var deferSyncUntilMinimumDuration: Bool? = nil
+
+  var isBelowSyncMinimum: Bool {
+    deferSyncUntilMinimumDuration == true && recordedMs < 5_000
+  }
 
   var isValid: Bool {
     QuickRecordingWire.validID(id) && createdAt > 0

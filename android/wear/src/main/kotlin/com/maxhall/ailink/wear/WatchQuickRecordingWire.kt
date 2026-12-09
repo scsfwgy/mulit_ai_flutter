@@ -91,6 +91,8 @@ data class WatchQuickRecordingState(
     val phase: Phase,
     val partCount: Int,
     val recordedMs: Int,
+    // Older sessions may already have published their status to the phone.
+    val deferSyncUntilMinimumDuration: Boolean = false,
 ) {
     enum class Phase(val wire: String) {
         RECORDING("recording"),
@@ -110,6 +112,9 @@ data class WatchQuickRecordingState(
             partCount in 0..1_000_000 &&
             recordedMs >= 0
 
+    val isBelowSyncMinimum: Boolean
+        get() = deferSyncUntilMinimumDuration && recordedMs < 5_000
+
     fun toJsonBytes(): ByteArray = JSONObject().apply {
         put("id", id)
         put("createdAt", createdAt)
@@ -117,12 +122,13 @@ data class WatchQuickRecordingState(
         put("phase", phase.wire)
         put("partCount", partCount)
         put("recordedMs", recordedMs)
+        if (deferSyncUntilMinimumDuration) put("deferSyncUntilMinimumDuration", true)
     }.toString().toByteArray(Charsets.UTF_8)
 
     companion object {
         fun read(file: File): WatchQuickRecordingState? {
             if (!file.isFile) return null
-            return parse(file.readBytes())
+            return runCatching { parse(file.readBytes()) }.getOrNull()
         }
 
         fun parse(bytes: ByteArray): WatchQuickRecordingState? = runCatching {
@@ -135,6 +141,7 @@ data class WatchQuickRecordingState(
                 phase = phase,
                 partCount = obj.getInt("partCount"),
                 recordedMs = obj.getInt("recordedMs"),
+                deferSyncUntilMinimumDuration = obj.optBoolean("deferSyncUntilMinimumDuration"),
             )
         }.getOrNull()
     }

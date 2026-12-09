@@ -38,6 +38,7 @@ class _FakeClipBackend implements QuickRecordingClipBackend {
   int stopCount = 0;
   String? currentPath;
   bool disposed = false;
+  VoidCallback? onStop;
 
   @override
   Future<bool> hasPermission() async => permissionGranted;
@@ -51,6 +52,7 @@ class _FakeClipBackend implements QuickRecordingClipBackend {
   @override
   Future<String?> stop() async {
     stopCount++;
+    onStop?.call();
     final path = currentPath;
     currentPath = null;
     if (path != null) {
@@ -109,7 +111,7 @@ void main() {
         backend: backend,
         clipDuration: const Duration(milliseconds: 35),
         now: () {
-          nowMs += 1500;
+          nowMs += 2500;
           return DateTime.fromMillisecondsSinceEpoch(nowMs);
         },
       );
@@ -159,6 +161,43 @@ void main() {
       expect(library.recordings.length, 1);
       expect(library.recordings.first.id, id);
       expect(library.recordings.first.parts.length, greaterThanOrEqualTo(2));
+    },
+  );
+
+  test(
+    'finishing discards 4999 ms and keeps 5000 ms of captured audio',
+    () async {
+      final root = await Directory.systemTemp.createTemp('qr_phone_minimum_');
+      final library = QuickRecordingLibrary(root);
+      var now = DateTime(2026, 12, 9);
+      final backend = _FakeClipBackend()
+        ..onStop = () => now = now.add(const Duration(seconds: 1));
+      final recorder = QuickRecordingPhoneRecorder(
+        backend: backend,
+        now: () => now,
+      );
+      addTearDown(() async {
+        recorder.dispose();
+        library.dispose();
+        await root.delete(recursive: true);
+      });
+
+      for (final duration in [4999, 5000]) {
+        expect(await recorder.start(library), isTrue);
+        final id = recorder.activeId!;
+        now = now.add(const Duration(seconds: 2));
+        await recorder.pause(library);
+        now = now.add(const Duration(minutes: 1));
+        await recorder.resume(library);
+        now = now.add(Duration(milliseconds: duration - 2000));
+
+        final savedId = await recorder.finish(library);
+        expect(recorder.isActive, isFalse);
+        final saved = duration == 5000;
+        expect(savedId, saved ? id : null);
+        expect(await Directory('${root.path}/$id').exists(), saved);
+        expect(library.byId(id)?.durationMs, saved ? duration : null);
+      }
     },
   );
 
@@ -280,7 +319,7 @@ void main() {
   );
 
   testWidgets(
-    'QuickRecordingsScreen renders Android phone recording entry and control bar',
+    'the Android recording detail returns to the list after discarding a short recording',
     (tester) async {
       final root = Directory.systemTemp.createTempSync('qr_phone_ui_');
       addTearDown(() {
@@ -293,6 +332,7 @@ void main() {
       final recorder = QuickRecordingPhoneRecorder(
         backend: backend,
         clipDuration: const Duration(seconds: 25),
+        now: () => DateTime(2026, 12, 9),
       );
       addTearDown(() {
         recorder.dispose();
@@ -354,16 +394,23 @@ void main() {
       );
       expect(find.text(T('i18n.quick_phone_record_resume')), findsOneWidget);
 
+      await tester.tap(
+        find.textContaining(T('i18n.quick_phone_recording_paused')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
+
       await tester.tap(find.text(T('i18n.quick_phone_record_finish')));
-      for (var i = 0; i < 40 && (recorder.isActive || library.recordings.isEmpty); i++) {
+      for (var i = 0; i < 40 && (recorder.isActive || library.recordings.isNotEmpty); i++) {
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)),
         );
       }
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(recorder.isActive, isFalse);
-      expect(library.recordings.length, 1);
+      expect(library.recordings, isEmpty);
+      expect(find.byType(QuickRecordingDetailScreen), findsNothing);
 
       debugDefaultTargetPlatformOverride = null;
     },

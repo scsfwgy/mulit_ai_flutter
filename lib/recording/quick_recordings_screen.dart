@@ -488,6 +488,7 @@ class _QuickRecordingDetailScreenState
   AppTask? get _activeJob => _jobs.activeFor(widget.id);
   RecordingJobResult? _jobResult;
   bool _preparingJob = false;
+  bool _finishingPhoneRecording = false;
   bool _exporting = false;
   String? _error;
   bool _showSettingsShortcut = false;
@@ -1559,6 +1560,20 @@ class _QuickRecordingDetailScreenState
             _PhoneRecordingControlBar(
               recorder: _phoneRecorder,
               library: widget.library,
+              onFinish: () async {
+                if (_finishingPhoneRecording) return;
+                _finishingPhoneRecording = true;
+                try {
+                  final savedId = await _phoneRecorder.finish(widget.library);
+                  if (savedId == null &&
+                      mounted &&
+                      ModalRoute.of(context)?.isCurrent == true) {
+                    await Navigator.maybePop(context);
+                  }
+                } finally {
+                  _finishingPhoneRecording = false;
+                }
+              },
             ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -2874,11 +2889,13 @@ class _PhoneRecordingControlBar extends StatelessWidget {
     required this.recorder,
     required this.library,
     this.onOpenActive,
+    this.onFinish,
   });
 
   final QuickRecordingPhoneRecorder recorder;
   final QuickRecordingLibrary library;
   final VoidCallback? onOpenActive;
+  final VoidCallback? onFinish;
 
   @override
   Widget build(BuildContext context) {
@@ -2956,7 +2973,7 @@ class _PhoneRecordingControlBar extends StatelessWidget {
           CupertinoButton(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             minimumSize: const Size(44, 32),
-            onPressed: () => unawaited(recorder.finish(library)),
+            onPressed: onFinish ?? () => unawaited(recorder.finish(library)),
             child: Text(
               T('i18n.quick_phone_record_finish'),
               style: TextStyle(

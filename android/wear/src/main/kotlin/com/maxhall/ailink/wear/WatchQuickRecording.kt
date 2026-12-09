@@ -13,11 +13,11 @@ import com.google.android.gms.wearable.Asset
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 class WatchQuickRecording(
     private val root: File,
@@ -153,7 +153,7 @@ class WatchQuickRecording(
                 return
             }
 
-            val durationMs = maxOf(1, (frames * 1000.0 / SAMPLE_RATE).roundToInt())
+            val durationMs = maxOf(1, (frames * 1_000L / SAMPLE_RATE).toInt())
             val checksum = WatchQuickRecordingWire.sha256(capturing)
             val part = WatchQuickRecordingPart(
                 id = initialState.id,
@@ -254,7 +254,7 @@ class WatchQuickRecording(
     }
 
     fun startOrResume() {
-        if (capturing) return
+        if (capturing || captureThread?.isAlive == true) return
         storageError = false
         val current = state ?: WatchQuickRecordingState(
             id = WatchQuickRecordingWire.newId(),
@@ -263,6 +263,7 @@ class WatchQuickRecording(
             phase = WatchQuickRecordingState.Phase.PAUSED,
             partCount = 0,
             recordedMs = 0,
+            deferSyncUntilMinimumDuration = true,
         )
         val minBuffer = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -352,15 +353,23 @@ class WatchQuickRecording(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        captureThread = null
-        audioRecord = null
+        if (!thread.isAlive) {
+            captureThread = null
+            audioRecord = null
+        }
     }
 
     fun finish() {
         if (isRecording) pause()
+        if (captureThread?.isAlive == true) return
         val current = state ?: return
         try {
-            save(current, WatchQuickRecordingState.Phase.FINISHED)
+            if (current.isBelowSyncMinimum) {
+                val directory = WatchQuickRecordingWire.directory(root, current.id)
+                if (!directory.deleteRecursively()) throw IOException("Cannot delete short recording")
+            } else {
+                save(current, WatchQuickRecordingState.Phase.FINISHED)
+            }
             synchronized(stateLock) {
                 state = null
                 elapsedBeforeStartMs = 0L
@@ -389,17 +398,17 @@ class WatchQuickRecording(
         syncExecutor.execute {
             var pending = false
             for (directory in folders()) {
-                val saved = WatchQuickRecordingState.read(File(directory, "state.json"))
+                val saved = WatchQuickRecordingState.read(File(directory, "state.json")) ?: continue
+                if (!saved.isValid || saved.isBelowSyncMinimum) continue
                 val sealed = parts(directory)
-                if (saved != null && saved.isValid && (lastSentStates[saved.id] ?: -1) < saved.revision) {
+                if ((lastSentStates[saved.id] ?: -1) < saved.revision) {
                     if (activeTransport.sendStatus(saved)) {
                         lastSentStates[saved.id] = maxOf(lastSentStates[saved.id] ?: -1, saved.revision)
                     } else {
                         pending = true
                     }
                 }
-                if (saved != null &&
-                    saved.phase == WatchQuickRecordingState.Phase.FINISHED &&
+                if (saved.phase == WatchQuickRecordingState.Phase.FINISHED &&
                     sealed.isEmpty() &&
                     lastSentStates[saved.id] == saved.revision
                 ) {
