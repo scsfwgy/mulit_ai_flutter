@@ -558,6 +558,8 @@
   "i18n.topics_messages_service_settings_api": "本机的话题、聊天记录、附件、服务配置、API Key 和提示词会被删除。其他设备的数据不会被删除。此操作无法撤销。",
   "i18n.total_time": "总耗时",
   "i18n.transcribing": "正在识别语音…",
+  "i18n.local_dictation_queued": "等待本机识别",
+  "i18n.local_dictation_timeout": "本机语音识别超时，请重试",
   "i18n.transcript_too_long_record_shorter": "识别文字过长，请分段录音",
   "i18n.transcription_failed_try_again": "语音识别失败，请重试",
   "i18n.transcription_service": "语音识别服务",

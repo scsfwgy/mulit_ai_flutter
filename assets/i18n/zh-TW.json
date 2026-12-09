@@ -558,6 +558,8 @@
   "i18n.topics_messages_service_settings_api": "本機的話題、聊天記錄、附件、服務配置、API Key 和提示詞會被刪除。其他裝置的資料不會被刪除。此操作無法撤銷。",
   "i18n.total_time": "總耗時",
   "i18n.transcribing": "正在識別語音…",
+  "i18n.local_dictation_queued": "等待本機辨識",
+  "i18n.local_dictation_timeout": "本機語音辨識逾時，請重試",
   "i18n.transcript_too_long_record_shorter": "識別文字過長，請分段錄音",
   "i18n.transcription_failed_try_again": "語音識別失敗，請重試",
   "i18n.transcription_service": "語音識別服務",

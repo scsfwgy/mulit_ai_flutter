@@ -215,6 +215,92 @@ void main() {
   });
 
   testWidgets(
+    'queued local dictation times out and cancels its native request',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = null;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final pending = Completer<String>();
+      Object? cancelledRequest;
+      String? requestId;
+      var started = false;
+      messenger.setMockMethodCallHandler(SystemVoice.channel, (call) async {
+        if (call.method == 'transcribeWithQwen') {
+          requestId = (call.arguments as Map)['requestId'] as String;
+          return pending.future;
+        }
+        if (call.method == 'cancelLocalTranscription') {
+          cancelledRequest = call.arguments;
+          pending.complete('迟到的结果');
+        }
+        return null;
+      });
+      final result = expectLater(
+        SystemVoice.transcribeLocally(
+          Uint8List.fromList([1, 2]),
+          qwen: true,
+          cancelled: Completer<void>().future,
+          onStarted: () => started = true,
+        ),
+        throwsA(
+          isA<VoiceException>().having(
+            (e) => e.message,
+            'message',
+            T('i18n.local_dictation_timeout'),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 45));
+      await result;
+      expect(requestId, isNotNull);
+      expect(cancelledRequest, requestId);
+      expect(started, isFalse);
+    },
+  );
+
+  test(
+    'local dictation reports native start and ignores text after cancellation',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final pending = Completer<String>();
+      final requestId = Completer<String>();
+      final cancelled = Completer<void>();
+      final nativeCancellation = Completer<Object?>();
+      var starts = 0;
+      messenger.setMockMethodCallHandler(SystemVoice.channel, (call) async {
+        if (call.method == 'transcribeWithSenseVoice') {
+          requestId.complete((call.arguments as Map)['requestId'] as String);
+          return pending.future;
+        }
+        if (call.method == 'cancelLocalTranscription') {
+          nativeCancellation.complete(call.arguments);
+          pending.complete('迟到的结果');
+        }
+        return null;
+      });
+      final result = SystemVoice.transcribeLocally(
+        Uint8List.fromList([1, 2]),
+        qwen: false,
+        cancelled: cancelled.future,
+        onStarted: () => starts++,
+      );
+      final id = await requestId.future;
+      await messenger.handlePlatformMessage(
+        SystemVoice.channel.name,
+        SystemVoice.channel.codec.encodeMethodCall(
+          MethodCall('localTranscriptionStarted', id),
+        ),
+        (_) {},
+      );
+      cancelled.complete();
+      expect(await result, isNull);
+      expect(await nativeCancellation.future, id);
+      expect(starts, 1);
+    },
+  );
+
+  testWidgets(
     'Qwen selection in voice settings prompts download confirmation when not installed',
     (tester) async {
       final calls = <String>[];

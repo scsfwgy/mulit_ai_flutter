@@ -27,6 +27,7 @@ import java.nio.ByteOrder
 import java.util.TreeMap
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -107,8 +108,15 @@ class OfflineSpeechRecognizer private constructor(context: Context) {
         }
     }
 
-    fun transcribe(audio: ByteArray, model: Model = Model.SENSE_VOICE): String =
-        runOnQueue { decodePcm16(audio, model) }
+    fun transcribe(
+        audio: ByteArray,
+        model: Model,
+        onStarted: () -> Unit,
+        complete: (Result<String>) -> Unit,
+    ): Future<*> = queue.submit {
+        onStarted()
+        complete(runCatching { decodePcm16(audio, model) })
+    }
 
     fun transcribeFile(file: File, model: Model = Model.SENSE_VOICE): String =
         runOnQueue { decode(readClip(file), model) }

@@ -16,6 +16,7 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
   private var timeout: DispatchWorkItem?
   private var channel: FlutterMethodChannel?
   private var recognitionID: UUID?
+  private var localTranscriptions: [String: (work: DispatchWorkItem, reply: FlutterResult)] = [:]
   private var interruptionObserver: NSObjectProtocol?
   @MainActor private var idleTimerWasDisabled: Bool?
 
@@ -158,7 +159,13 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
           guard let bytes = args["audio"] as? FlutterStandardTypedData else {
             result(self.makeError("invalid_audio")); return
           }
-          SenseVoiceRecognizer.shared.transcribe(bytes.data, model: model) { outcome in
+          let requestId = args["requestId"] as? String
+          let work = SenseVoiceRecognizer.shared.transcribe(bytes.data, model: model, onStarted: {
+            if let requestId, self.localTranscriptions[requestId] != nil {
+              self.channel?.invokeMethod("localTranscriptionStarted", arguments: requestId)
+            }
+          }) { outcome in
+            if let requestId, self.localTranscriptions.removeValue(forKey: requestId) == nil { return }
             switch outcome {
             case .success(let text): result(text)
             case .failure(SenseVoiceRecognizer.Failure.invalidAudio):
@@ -166,6 +173,14 @@ final class SystemVoiceBridge: NSObject, AVSpeechSynthesizerDelegate {
             case .failure: result(self.makeError(model == .qwen ? "qwen_unavailable" : "sensevoice_unavailable"))
             }
           }
+          if let requestId { self.localTranscriptions[requestId] = (work, result) }
+        case "cancelLocalTranscription":
+          if let requestId = call.arguments as? String,
+             let request = self.localTranscriptions.removeValue(forKey: requestId) {
+            request.work.cancel()
+            request.reply(self.makeError("cancelled"))
+          }
+          result(nil)
         case "cancelRecognition":
           self.finishRecognition(self.makeError("cancelled")); result(nil)
         case "speak":

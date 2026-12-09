@@ -242,7 +242,8 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   );
   final _recordClock = Stopwatch();
   StreamSubscription<Amplitude>? _amplitudeSubscription;
-  bool _transcribing = false;
+  String? _transcriptionStatusKey;
+  bool get _transcribing => _transcriptionStatusKey != null;
   String? _recordingAsrId;
   bool get _recordingWithLocalAsr =>
       supportsSenseVoice && isPhoneLocalAsr(_recordingAsrId);
@@ -577,6 +578,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     _recorder.dispose();
     _speechGeneration++;
     _transcriptionGeneration++;
+    _dictationTask?.cancel();
     _dictationTask?.finish();
     _speechTask?.finish();
     if (supportsSystemVoice) {
@@ -627,6 +629,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       if (_recording) unawaited(_cancelRecording());
       if (supportsSystemVoice) {
         _transcriptionGeneration++;
+        _dictationTask?.cancel();
         _dictationTask?.finish();
         unawaited(SystemVoice.cancelRecognition());
         if (_systemSpeechPlaying) unawaited(SystemVoice.stop());
@@ -1523,7 +1526,9 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     _amplitudeSubscription = null;
     setState(() {
       _recording = false;
-      _transcribing = true;
+      _transcriptionStatusKey = _recordingWithLocalAsr
+          ? 'i18n.local_dictation_queued'
+          : 'i18n.transcribing';
     });
     final recording = _pcmRecording;
     _pcmRecording = null;
@@ -1545,14 +1550,28 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       final String transcript;
       if (_recordingWithLocalAsr) {
         final qwen = _recordingAsrId == qwenVoiceId;
-        task = _dictationTask = AppTasks.instance.start(
+        final cancelled = Completer<void>();
+        final localTask = task = _dictationTask = AppTasks.instance.start(
           AppTaskKind.localTranscription,
           label: () =>
               '${T(AppTaskKind.localTranscription.labelKey)} · ${qwen ? 'Qwen' : 'SenseVoiceSmall'}',
+          onCancel: cancelled.complete,
         );
-        transcript = qwen
-            ? await SystemVoice.transcribeWithQwen(data)
-            : await SystemVoice.transcribeWithSenseVoice(data);
+        localTask.update(status: () => T('i18n.local_dictation_queued'));
+        final text = await SystemVoice.transcribeLocally(
+          data,
+          qwen: qwen,
+          cancelled: cancelled.future,
+          onStarted: () {
+            localTask.update(status: () => T('i18n.transcribing'));
+            if (mounted &&
+                transcriptionGeneration == _transcriptionGeneration) {
+              setState(() => _transcriptionStatusKey = 'i18n.transcribing');
+            }
+          },
+        );
+        if (text == null) return;
+        transcript = text;
       } else if (_recordingWithSystemVoice) {
         task = _dictationTask = AppTasks.instance.start(
           AppTaskKind.systemTranscription,
@@ -1605,7 +1624,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       if (identical(_dictationTask, task)) _dictationTask = null;
       client?.close();
       await recording?.discard();
-      if (mounted) setState(() => _transcribing = false);
+      if (mounted) setState(() => _transcriptionStatusKey = null);
     }
     if (sendAfterTranscription && mounted) await _send();
   }
@@ -2869,6 +2888,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
                         focusNode: _inputFocus,
                         voiceMode: _voiceMode,
                         transcribing: _transcribing,
+                        transcriptionStatusKey: _transcriptionStatusKey,
                         voicePointerDown: _voicePointerDown,
                         sending: _sending || _agentRunningHere,
                         inputEnabled: _draftReady && !_switchingDraft,

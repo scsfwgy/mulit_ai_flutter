@@ -558,6 +558,8 @@
   "i18n.topics_messages_service_settings_api": "Topics, messages, attachments, service settings, API keys, and prompts on this computer will be deleted. Data on other devices will remain. This cannot be undone.",
   "i18n.total_time": "Total time",
   "i18n.transcribing": "Transcribing…",
+  "i18n.local_dictation_queued": "Queued for transcription",
+  "i18n.local_dictation_timeout": "On-device transcription timed out. Please try again.",
   "i18n.transcript_too_long_record_shorter": "Transcript too long. Record shorter segments",
   "i18n.transcription_failed_try_again": "Transcription failed. Try again",
   "i18n.transcription_service": "Transcription service",

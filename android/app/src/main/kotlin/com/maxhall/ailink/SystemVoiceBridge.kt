@@ -11,6 +11,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 internal class AppTaskScreenAwake(
     private val isCurrentlyAwake: () -> Boolean,
@@ -40,6 +41,7 @@ class SystemVoiceBridge(context: Context, activity: Activity?) : MethodChannel.M
     private val recognizer = OfflineSpeechRecognizer.get(appContext)
     private var channel: MethodChannel? = null
     private var appTasksChannel: MethodChannel? = null
+    private val localTranscriptions = mutableMapOf<String, Pair<Future<*>, MethodChannel.Result>>()
 
     private val keepAwake = AppTaskScreenAwake(
         isCurrentlyAwake = {
@@ -82,12 +84,19 @@ class SystemVoiceBridge(context: Context, activity: Activity?) : MethodChannel.M
 
     fun detach() {
         keepAwake.setEnabled(false)
+        localTranscriptions.keys.toList().forEach(::cancelLocalTranscription)
         appTasksChannel?.setMethodCallHandler(null)
         appTasksChannel = null
         models.setProgressHandler(null)
         channel?.setMethodCallHandler(null)
         channel = null
         workerExecutor.shutdown()
+    }
+
+    private fun cancelLocalTranscription(requestId: String) {
+        val (work, reply) = localTranscriptions.remove(requestId) ?: return
+        work.cancel(false)
+        reply.error("cancelled", "cancelled", null)
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -189,21 +198,32 @@ class SystemVoiceBridge(context: Context, activity: Activity?) : MethodChannel.M
                     result.error("invalid_audio", "invalid_audio", null)
                     return
                 }
-                workerExecutor.execute {
-                    try {
-                        val text = recognizer.transcribe(bytes, model)
-                        mainHandler.post { result.success(text) }
-                    } catch (_: OfflineSpeechRecognizer.InvalidAudioException) {
-                        mainHandler.post { result.error("invalid_audio", "invalid_audio", null) }
-                    } catch (_: Throwable) {
-                        val code = if (model == OfflineSpeechRecognizer.Model.QWEN) {
-                            "qwen_unavailable"
-                        } else {
-                            "sensevoice_unavailable"
+                val requestId = call.argument<String>("requestId")
+                val work = recognizer.transcribe(bytes, model, onStarted = {
+                    mainHandler.post {
+                        if (requestId != null && requestId in localTranscriptions) {
+                            channel?.invokeMethod("localTranscriptionStarted", requestId)
                         }
-                        mainHandler.post { result.error(code, code, null) }
+                    }
+                }) { outcome ->
+                    mainHandler.post {
+                        if (requestId != null && localTranscriptions.remove(requestId) == null) return@post
+                        outcome.fold(result::success) { failure ->
+                            val code = when {
+                                failure is OfflineSpeechRecognizer.InvalidAudioException -> "invalid_audio"
+                                model == OfflineSpeechRecognizer.Model.QWEN -> "qwen_unavailable"
+                                else -> "sensevoice_unavailable"
+                            }
+                            result.error(code, code, null)
+                        }
                     }
                 }
+                if (requestId != null) localTranscriptions[requestId] = work to result
+            }
+
+            "cancelLocalTranscription" -> {
+                (call.arguments as? String)?.let(::cancelLocalTranscription)
+                result.success(null)
             }
 
             else -> result.notImplemented()

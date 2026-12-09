@@ -34,12 +34,14 @@ class ChatComposer extends StatelessWidget {
     this.onRemoveAttachment,
     this.featureHints,
     this.inputEnabled = true,
+    this.transcriptionStatusKey,
   });
 
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool voiceMode;
   final bool transcribing;
+  final String? transcriptionStatusKey;
   final bool voicePointerDown;
   final bool sending;
   final bool starting;
@@ -141,7 +143,7 @@ class ChatComposer extends StatelessWidget {
                         button: true,
                         enabled: inputEnabled && !transcribing,
                         label: transcribing
-                            ? T('i18n.transcribing')
+                            ? T(transcriptionStatusKey ?? 'i18n.transcribing')
                             : T('i18n.hold_to_speak_release'),
                         child: Listener(
                           behavior: HitTestBehavior.opaque,
@@ -165,7 +167,8 @@ class ChatComposer extends StatelessWidget {
                             child: Text(
                               T(
                                 transcribing
-                                    ? 'i18n.transcribing'
+                                    ? transcriptionStatusKey ??
+                                          'i18n.transcribing'
                                     : 'i18n.hold_to_talk',
                               ),
                               style: TextStyle(

@@ -70,11 +70,15 @@ final class SenseVoiceRecognizer {
     }
   }
 
-  func transcribe(_ audio: Data, model: Model = .senseVoice, completion: @escaping (Result<String, Error>) -> Void) {
-    queue.async {
+  func transcribe(_ audio: Data, model: Model, onStarted: @escaping () -> Void,
+                  completion: @escaping (Result<String, Error>) -> Void) -> DispatchWorkItem {
+    let work = DispatchWorkItem {
+      DispatchQueue.main.async(execute: onStarted)
       let outcome = Result { try self.decode(audio, model: model) }
       DispatchQueue.main.async { completion(outcome) }
     }
+    queue.async(execute: work)
+    return work
   }
 
   func transcribeFile(_ url: URL, model: Model = .senseVoice, completion: @escaping (Result<String, Error>) -> Void) {

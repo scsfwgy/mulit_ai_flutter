@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
+import 'package:uuid/uuid.dart';
 
 enum OfflineModelPack {
   senseVoice('sensevoice'),
@@ -231,10 +232,20 @@ class SystemVoice {
             '',
       );
 
-  static Future<String> transcribeWithSenseVoice(Uint8List pcm16) async =>
-      validateTranscript(
-        await _call<String>('transcribeWithSenseVoice', {'audio': pcm16}) ?? '',
-      );
+  static Future<String> transcribeWithSenseVoice(Uint8List pcm16) =>
+      _transcribeOffline(pcm16, qwen: false);
+
+  static Future<String> _transcribeOffline(
+    Uint8List pcm16, {
+    required bool qwen,
+    String? requestId,
+  }) async => validateTranscript(
+    await _call<String>(
+          qwen ? 'transcribeWithQwen' : 'transcribeWithSenseVoice',
+          {'audio': pcm16, 'requestId': ?requestId},
+        ) ??
+        '',
+  );
 
   static final _offlineDownloads =
       ValueNotifier<Map<OfflineModelPack, OfflineModelDownload>>(const {});
@@ -243,8 +254,15 @@ class SystemVoice {
   static final _downloadTasks = <OfflineModelPack, Future<void>>{};
   static final _downloadActivities = <OfflineModelPack, AppTask>{};
   static final _receivedBytes = <OfflineModelPack, int>{};
+  static final _localTranscriptionStarted = <String, VoidCallback>{};
 
   static Future<Object?> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'localTranscriptionStarted') {
+      if (call.arguments case final String requestId) {
+        _localTranscriptionStarted.remove(requestId)?.call();
+      }
+      return null;
+    }
     if (call.method != 'offlineModelProgress') return null;
     final progress = OfflineModelProgress.fromMap(call.arguments);
     if (progress == null) return null;
@@ -374,10 +392,42 @@ class SystemVoice {
     } catch (_) {}
   }
 
-  static Future<String> transcribeWithQwen(Uint8List pcm16) async =>
-      validateTranscript(
-        await _call<String>('transcribeWithQwen', {'audio': pcm16}) ?? '',
-      );
+  static Future<String> transcribeWithQwen(Uint8List pcm16) =>
+      _transcribeOffline(pcm16, qwen: true);
+
+  static Future<String?> transcribeLocally(
+    Uint8List pcm16, {
+    required bool qwen,
+    required Future<void> cancelled,
+    required VoidCallback onStarted,
+  }) async {
+    final requestId = const Uuid().v4();
+    _localTranscriptionStarted[requestId] = onStarted;
+    channel.setMethodCallHandler(_handleNativeCall);
+    try {
+      final text = await Future.any<String?>([
+        _transcribeOffline(pcm16, qwen: qwen, requestId: requestId),
+        cancelled.then<String?>((_) => null),
+      ]).timeout(const Duration(seconds: 45));
+      if (text == null) unawaited(_cancelLocalTranscription(requestId));
+      return text;
+    } on TimeoutException {
+      unawaited(_cancelLocalTranscription(requestId));
+      throw VoiceException(T('i18n.local_dictation_timeout'));
+    } finally {
+      _localTranscriptionStarted.remove(requestId);
+    }
+  }
+
+  static Future<void> _cancelLocalTranscription(String requestId) async {
+    try {
+      await channel.invokeMethod<void>('cancelLocalTranscription', requestId);
+    } on PlatformException {
+      // The UI has already stopped waiting for this request.
+    } on MissingPluginException {
+      // The engine may have detached during cancellation.
+    }
+  }
 
   static Future<List<SystemSpeechVoice>> availableVoices() async {
     final values = await _call<List<Object?>>('voices') ?? [];
