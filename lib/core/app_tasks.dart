@@ -1,0 +1,110 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:mulit_ai_flutter/i18n/strings.dart';
+
+enum AppTaskKind {
+  modelDownload('i18n.app_task_download'),
+  localTranscription('i18n.app_task_local_asr'),
+  systemTranscription('i18n.app_task_system_asr'),
+  cloudTranscription('i18n.app_task_cloud_asr'),
+  audioAnalysis('i18n.app_task_audio_analysis'),
+  speakerRecognition('i18n.app_task_speakers'),
+  transcriptCorrection('i18n.quick_correct_text'),
+  recordingSummary('i18n.quick_recording_generate_summary'),
+  speechSynthesis('i18n.app_task_speech_synthesis');
+
+  const AppTaskKind(this.labelKey);
+
+  final String labelKey;
+}
+
+/// In-memory activity for the app header. An instance represents one execution,
+/// so multiple operations of the same kind can run and finish independently.
+class AppTask {
+  AppTask._(this._owner, this.kind, this._label, this._onCancel);
+
+  final AppTasks _owner;
+  final AppTaskKind kind;
+  final String Function()? _label;
+  VoidCallback? _onCancel;
+  double? _fraction;
+  String Function()? _status;
+  bool _cancelling = false;
+
+  String get label => _label?.call() ?? T(kind.labelKey);
+  double? get fraction => _fraction;
+  String? get status => _status?.call();
+  bool get canCancel => _onCancel != null;
+
+  void update({double? fraction, String Function()? status}) {
+    if (_cancelling || !_owner._active.contains(this)) return;
+    _fraction = fraction?.clamp(0.0, 1.0);
+    _status = status;
+    _owner._changed();
+  }
+
+  void updateClips(int completed, int total) {
+    if (total <= 0) return;
+    final done = completed.clamp(0, total);
+    update(
+      fraction: done / total,
+      status: () => F('i18n.app_task_clip_count', [done, total]),
+    );
+  }
+
+  void cancel() {
+    final action = _onCancel;
+    if (action == null || !_owner._active.contains(this)) return;
+    _onCancel = null;
+    update(status: () => T('i18n.app_task_cancelling'));
+    _cancelling = true;
+    action();
+  }
+
+  void finish() {
+    if (_owner._active.remove(this)) {
+      _onCancel = null;
+      _owner._changed();
+    }
+  }
+}
+
+class AppTasks extends ChangeNotifier {
+  static final instance = AppTasks();
+
+  final _active = <AppTask>{};
+  bool _notificationPending = false;
+  bool _disposed = false;
+
+  List<AppTask> get active => List.unmodifiable(_active);
+
+  AppTask start(
+    AppTaskKind kind, {
+    String Function()? label,
+    VoidCallback? onCancel,
+  }) {
+    final task = AppTask._(this, kind, label, onCancel);
+    _active.add(task);
+    _changed();
+    return task;
+  }
+
+  // Coalesce transitions between clips and keep route disposal from rebuilding
+  // an ancestor during the current build.
+  void _changed() {
+    if (_notificationPending) return;
+    _notificationPending = true;
+    scheduleMicrotask(() {
+      _notificationPending = false;
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _active.clear();
+    super.dispose();
+  }
+}

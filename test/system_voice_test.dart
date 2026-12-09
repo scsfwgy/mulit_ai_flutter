@@ -9,7 +9,7 @@ import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/app_language.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/search/search_service.dart';
-import 'package:mulit_ai_flutter/voice/offline_model_download_banner.dart';
+import 'package:mulit_ai_flutter/ui/app_task_header.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
@@ -624,7 +624,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          builder: (_, child) => OfflineModelDownloadBanner(child: child!),
+          builder: (_, child) => AppTaskHeader(child: child!),
           home: Builder(
             builder: (context) => Scaffold(
               body: TextButton(
@@ -717,6 +717,10 @@ void main() {
       await tester.scrollUntilVisible(
         find.text(T('i18n.offline_model_speakers_title')),
         120,
+        scrollable: find.descendant(
+          of: find.byType(VoiceSettingsScreen),
+          matching: find.byType(Scrollable),
+        ),
       );
       expect(find.textContaining('60%'), findsOneWidget);
 

@@ -40,6 +40,7 @@ import 'package:mulit_ai_flutter/chat/widgets/chat_welcome.dart';
 import 'package:mulit_ai_flutter/chat/widgets/desktop_attachment_drop.dart';
 import 'package:mulit_ai_flutter/chat/widgets/message_bubble.dart';
 import 'package:mulit_ai_flutter/core/app_platform.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/core/app_preferences.dart';
 import 'package:mulit_ai_flutter/core/apple_purchases.dart';
 import 'package:mulit_ai_flutter/core/attachment_store.dart';
@@ -250,6 +251,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   bool _preparingVoiceRecording = false;
   bool _systemSpeechPlaying = false;
   int _transcriptionGeneration = 0;
+  AppTask? _dictationTask;
   String get _speechLocale => AppPreferences.instance.english
       ? 'en-US'
       : I18n.current == AppLanguage.zhTW
@@ -260,6 +262,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   SpeechPlaybackState _speechState = SpeechPlaybackState.idle;
   bool get _playing => _speechState != SpeechPlaybackState.idle;
   int _speechGeneration = 0;
+  AppTask? _speechTask;
   VoiceClient? _speechClient;
   StreamSubscription<void>? _playbackCompletion;
   Timer? _recordTimer;
@@ -574,6 +577,8 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     _recorder.dispose();
     _speechGeneration++;
     _transcriptionGeneration++;
+    _dictationTask?.finish();
+    _speechTask?.finish();
     if (supportsSystemVoice) {
       unawaited(SystemVoice.stop());
       unawaited(SystemVoice.cancelRecognition());
@@ -622,6 +627,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       if (_recording) unawaited(_cancelRecording());
       if (supportsSystemVoice) {
         _transcriptionGeneration++;
+        _dictationTask?.finish();
         unawaited(SystemVoice.cancelRecognition());
         if (_systemSpeechPlaying) unawaited(SystemVoice.stop());
       }
@@ -1523,6 +1529,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     _pcmRecording = null;
     final transcriptionGeneration = ++_transcriptionGeneration;
     VoiceClient? client;
+    AppTask? task;
     var sendAfterTranscription = false;
     try {
       await _recorder.stop();
@@ -1531,15 +1538,25 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       }
       final data = await recording.finish(asWav: !_recordingWithLocalAsr);
       if (!await _ensurePurchaseAccess() ||
+          !mounted ||
           transcriptionGeneration != _transcriptionGeneration) {
         return;
       }
       final String transcript;
       if (_recordingWithLocalAsr) {
-        transcript = _recordingAsrId == qwenVoiceId
+        final qwen = _recordingAsrId == qwenVoiceId;
+        task = _dictationTask = AppTasks.instance.start(
+          AppTaskKind.localTranscription,
+          label: () =>
+              '${T(AppTaskKind.localTranscription.labelKey)} · ${qwen ? 'Qwen' : 'SenseVoiceSmall'}',
+        );
+        transcript = qwen
             ? await SystemVoice.transcribeWithQwen(data)
             : await SystemVoice.transcribeWithSenseVoice(data);
       } else if (_recordingWithSystemVoice) {
+        task = _dictationTask = AppTasks.instance.start(
+          AppTaskKind.systemTranscription,
+        );
         transcript = await SystemVoice.transcribe(data, _speechLocale);
       } else {
         final service = await _selectedVoiceService(
@@ -1553,6 +1570,12 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
         if (key == null || key.isEmpty) {
           throw VoiceException(T('i18n.voice_service_api_key'));
         }
+        if (!mounted || transcriptionGeneration != _transcriptionGeneration) {
+          return;
+        }
+        task = _dictationTask = AppTasks.instance.start(
+          AppTaskKind.cloudTranscription,
+        );
         client = VoiceClient(service, key);
         transcript = await client.transcribe(data);
       }
@@ -1578,6 +1601,8 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
         );
       }
     } finally {
+      task?.finish();
+      if (identical(_dictationTask, task)) _dictationTask = null;
       client?.close();
       await recording?.discard();
       if (mounted) setState(() => _transcribing = false);
@@ -1746,7 +1771,16 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       if (!mounted || generation != _speechGeneration) return;
       client = VoiceClient(service, key);
       _speechClient = client;
-      final bytes = await client.synthesize(readableMarkdown(markdown));
+      final task = _speechTask = AppTasks.instance.start(
+        AppTaskKind.speechSynthesis,
+      );
+      final Uint8List bytes;
+      try {
+        bytes = await client.synthesize(readableMarkdown(markdown));
+      } finally {
+        task.finish();
+        if (identical(_speechTask, task)) _speechTask = null;
+      }
       if (!mounted || generation != _speechGeneration) return;
       final dir = await getTemporaryDirectory();
       path =

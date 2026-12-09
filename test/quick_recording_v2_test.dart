@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,7 @@ import 'package:mulit_ai_flutter/recording/quick_recording_summary.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_transcript_screen.dart';
 import 'package:mulit_ai_flutter/recording/quick_recordings_screen.dart';
+import 'package:mulit_ai_flutter/ui/app_task_header.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 
@@ -374,7 +376,7 @@ void main() {
   });
 
   testWidgets(
-    'Cloud confirmation lists whole clips and sends only the confirmed selection',
+    'Cloud uploads only confirmed clips and reports progress alongside local transcription',
     timeout: const Timeout(Duration(seconds: 15)),
     (tester) async {
       late Directory root;
@@ -394,8 +396,10 @@ void main() {
               'durationMs': 25000,
             }),
           );
-          await File('${folder.path}/text-$index.txt')
-              .writeAsString(index == 1 ? '' : '本地转写');
+          if (index != 0) {
+            await File('${folder.path}/text-$index.txt')
+                .writeAsString(index == 1 ? '' : '本地转写');
+          }
           await File('${folder.path}/activity-$index.json').writeAsString(
             jsonEncode({
               'spans': [
@@ -411,7 +415,7 @@ void main() {
             'partCount': 3,
           }),
         );
-        library = _TestQuickRecordingLibrary(root);
+        library = _TestQuickRecordingLibrary(root)..setAutoSpeakers(false);
         await library.refresh();
       });
       addTearDown(() async {
@@ -437,6 +441,7 @@ void main() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final loaded = <int>[];
+      final localResult = Completer<Map<String, Object?>?>();
       messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
         call,
       ) async {
@@ -444,6 +449,7 @@ void main() {
           loaded.add((call.arguments as Map)['index'] as int);
           return Uint8List(3200);
         }
+        if (call.method == 'analyze') return localResult.future;
         return null;
       });
       addTearDown(
@@ -454,8 +460,10 @@ void main() {
       );
 
       var uploads = 0;
+      final cloudResponse = Completer<void>();
       await tester.pumpWidget(
         MaterialApp(
+          builder: (_, child) => AppTaskHeader(child: child!),
           home: QuickRecordingDetailScreen(
             id: _id,
             library: library,
@@ -466,6 +474,7 @@ void main() {
               key,
               client: MockClient((_) async {
                 uploads++;
+                await cloudResponse.future;
                 return http.Response.bytes(
                   utf8.encode(jsonEncode({'text': '云端新结果'})),
                   200,
@@ -522,7 +531,16 @@ void main() {
         findsNothing,
       );
       await tester.tap(find.text('确认上传转写'));
+      library.retry(_id);
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('本机转写 · SenseVoiceSmall'), findsOneWidget);
+      expect(find.text('云端转写'), findsWidgets);
+      expect(find.text('2/3 段'), findsOneWidget);
+      expect(find.text('0/1 段'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+
+      cloudResponse.complete();
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
@@ -530,6 +548,8 @@ void main() {
 
       expect(uploads, 1);
       expect(loaded, [2]);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('本机转写 · SenseVoiceSmall'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('云端新结果'),
         150,
@@ -539,6 +559,10 @@ void main() {
         ).first,
       );
       expect(find.text('云端新结果'), findsOneWidget);
+      localResult.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('转写失败 · 点击重试'), findsOneWidget);
       expect(formatRecordingBytes(1024), '1.0 KB');
     },
   );

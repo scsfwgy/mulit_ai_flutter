@@ -1,0 +1,177 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
+import 'package:mulit_ai_flutter/i18n/strings.dart';
+import 'package:mulit_ai_flutter/ui/ios_style.dart';
+
+class AppTaskHeader extends StatefulWidget {
+  const AppTaskHeader({super.key, required this.child, this.tasks});
+
+  final Widget child;
+  final AppTasks? tasks;
+
+  @override
+  State<AppTaskHeader> createState() => _AppTaskHeaderState();
+}
+
+class _AppTaskHeaderState extends State<AppTaskHeader> {
+  static const _previewLimit = 2;
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tasks = widget.tasks ?? AppTasks.instance;
+    return ListenableBuilder(
+      listenable: tasks,
+      child: widget.child,
+      builder: (context, child) {
+        final active = tasks.active;
+        final hiddenCount = active.length - _previewLimit;
+        if (hiddenCount <= 0) _expanded = false;
+        return Column(
+          children: [
+            if (active.isNotEmpty)
+              Material(
+                color: IosColors.surface,
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Column(
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: MediaQuery.sizeOf(context).height * .32,
+                          ),
+                          child: SingleChildScrollView(
+                            child: Column(
+                              children: [
+                                for (final task
+                                    in _expanded
+                                        ? active
+                                        : active.take(_previewLimit))
+                                  _TaskRow(key: ObjectKey(task), task: task),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (hiddenCount > 0)
+                          CupertinoButton(
+                            minimumSize: const Size(44, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            onPressed: () =>
+                                setState(() => _expanded = !_expanded),
+                            child: Text(
+                              _expanded
+                                  ? T('i18n.app_task_collapse')
+                                  : F('i18n.app_task_more', [hiddenCount]),
+                              style: TextStyle(
+                                color: IosColors.blue,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: active.isNotEmpty,
+                child: child!,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _TaskRow extends StatelessWidget {
+  const _TaskRow({super.key, required this.task});
+
+  final AppTask task;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = task.label;
+    final fraction = task.fraction;
+    final status =
+        task.status ??
+        (fraction == null
+            ? T('i18n.app_task_working')
+            : '${(fraction * 100).floor()}%');
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Icon(
+                switch (task.kind) {
+                  AppTaskKind.modelDownload => CupertinoIcons.arrow_down_circle,
+                  AppTaskKind.cloudTranscription => CupertinoIcons.cloud_upload,
+                  AppTaskKind.speakerRecognition => CupertinoIcons.person_2,
+                  AppTaskKind.transcriptCorrection => CupertinoIcons.wand_stars,
+                  AppTaskKind.recordingSummary => CupertinoIcons.doc_text,
+                  AppTaskKind.speechSynthesis => CupertinoIcons.speaker_2,
+                  _ => CupertinoIcons.waveform,
+                },
+                size: 16,
+                color: IosColors.blue,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                flex: 4,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: IosColors.label,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  status,
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: IosColors.label, fontSize: 12),
+                ),
+              ),
+              if (task.canCancel)
+                CupertinoButton(
+                  minimumSize: const Size(44, 34),
+                  padding: const EdgeInsets.only(left: 8),
+                  onPressed: task.cancel,
+                  child: Text(
+                    T('i18n.cancel'),
+                    style: TextStyle(color: IosColors.blue, fontSize: 12),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          LinearProgressIndicator(
+            value: fraction,
+            minHeight: 3,
+            color: IosColors.blue,
+            backgroundColor: IosColors.separator,
+            borderRadius: BorderRadius.circular(2),
+            semanticsLabel: title,
+            semanticsValue: status,
+          ),
+        ],
+      ),
+    );
+  }
+}

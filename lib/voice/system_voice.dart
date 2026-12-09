@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/voice/voice_client.dart';
 
@@ -240,6 +241,7 @@ class SystemVoice {
   static ValueListenable<Map<OfflineModelPack, OfflineModelDownload>>
   get offlineDownloads => _offlineDownloads;
   static final _downloadTasks = <OfflineModelPack, Future<void>>{};
+  static final _downloadActivities = <OfflineModelPack, AppTask>{};
   static final _receivedBytes = <OfflineModelPack, int>{};
 
   static Future<Object?> _handleNativeCall(MethodCall call) async {
@@ -266,13 +268,36 @@ class SystemVoice {
   static void _updateDownload(
     OfflineModelPack pack,
     OfflineModelDownload download,
-  ) => _offlineDownloads.value = {..._offlineDownloads.value, pack: download};
+  ) {
+    final fraction = download.progress?.fraction;
+    _downloadActivities[pack]?.update(
+      fraction: fraction,
+      status: () {
+        if (download.progress?.verifying ?? false) {
+          return T('i18n.offline_model_download_checking');
+        }
+        if (fraction == null) {
+          return T('i18n.offline_model_download_preparing');
+        }
+        return [
+          '${(fraction * 100).floor()}%',
+          if (download.bytesPerSecond case final rate?)
+            formatOfflineModelSpeed(rate),
+        ].join(' · ');
+      },
+    );
+    _offlineDownloads.value = {..._offlineDownloads.value, pack: download};
+  }
 
   static Future<void> downloadOfflineModel(OfflineModelPack pack) =>
       _downloadTasks.putIfAbsent(pack, () => _downloadPack(pack));
 
   static Future<void> _downloadPack(OfflineModelPack pack) async {
     channel.setMethodCallHandler(_handleNativeCall);
+    _downloadActivities[pack] = AppTasks.instance.start(
+      AppTaskKind.modelDownload,
+      label: () => pack.label,
+    );
     _updateDownload(pack, (progress: null, bytesPerSecond: null));
     var lastTick = 0;
     final sample = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -300,6 +325,7 @@ class SystemVoice {
       sample.cancel();
       _receivedBytes.remove(pack);
       _downloadTasks.remove(pack);
+      _downloadActivities.remove(pack)?.finish();
       _offlineDownloads.value = {..._offlineDownloads.value}..remove(pack);
     }
   }

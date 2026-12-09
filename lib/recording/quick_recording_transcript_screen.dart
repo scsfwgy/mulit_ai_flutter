@@ -153,18 +153,7 @@ class _QuickRecordingTranscriptScreenState
     final transcribingSpeakers =
         widget.library.speakerTranscribing?.$1 == recording.id;
     final speakerRetry = widget.library.needsSpeakerRetry(recording.id);
-    if (diarizing || transcribingSpeakers) {
-      return IosRow(
-        chevron: false,
-        leading: const CupertinoActivityIndicator(),
-        title: diarizing
-            ? T('i18n.quick_speakers_analyzing')
-            : F('i18n.quick_speakers_progress', [
-                recording.speakerLocalDoneCount,
-                recording.speakerPartTotal,
-              ]),
-      );
-    }
+    if (diarizing || transcribingSpeakers) return null;
     if (speakerRetry) {
       return IosRow(
         title: T('i18n.quick_speakers_retry'),

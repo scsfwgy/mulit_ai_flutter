@@ -15,8 +15,8 @@ import 'package:mulit_ai_flutter/core/app_preferences.dart';
 import 'package:mulit_ai_flutter/core/sqlite_desktop.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/settings/startup_screen.dart';
+import 'package:mulit_ai_flutter/ui/app_task_header.dart';
 import 'package:mulit_ai_flutter/ui/ios_style.dart';
-import 'package:mulit_ai_flutter/voice/offline_model_download_banner.dart';
 import 'package:mulit_ai_flutter/watch/watch_chat.dart';
 import 'package:umeng_apm_sdk/umeng_apm_sdk.dart';
 import 'package:mulit_ai_flutter/core/umeng_diagnostics.dart';
@@ -118,9 +118,7 @@ class ModelChatApp extends StatelessWidget {
                 ? Brightness.dark
                 : Brightness.light,
           ),
-          child: supportsSenseVoice && child != null
-              ? OfflineModelDownloadBanner(child: child)
-              : child ?? const SizedBox.shrink(),
+          child: AppTaskHeader(child: child ?? const SizedBox.shrink()),
         ),
       ),
       theme: ThemeData(

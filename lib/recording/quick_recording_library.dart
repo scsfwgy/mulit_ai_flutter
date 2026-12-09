@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:mulit_ai_flutter/core/app_platform.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
@@ -544,6 +545,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
   final _failed = <(String, int)>{};
   final _speakerFailed = <String>{};
   final _manualSpeakerIds = <String>{};
+  AppTask? _queueTask;
+  String? _queueRecordingId;
 
   QuickRecording? byId(String id) =>
       recordings.where((recording) => recording.id == id).firstOrNull;
@@ -784,8 +787,28 @@ class QuickRecordingLibrary extends ChangeNotifier {
             (part.transcript == null || part.activity == null) &&
             !_failed.contains(key)) {
           transcribing = key;
+          final audio = recording.parts.where((part) => part.hasAudio);
+          final needsText = part.transcript == null;
+          final task = _reportQueueTask(
+            recording.id,
+            needsText
+                ? AppTaskKind.localTranscription
+                : AppTaskKind.audioAnalysis,
+            label: needsText
+                ? () =>
+                      '${T(AppTaskKind.localTranscription.labelKey)} · SenseVoiceSmall'
+                : null,
+          );
+          task.updateClips(
+            audio
+                .where(
+                  (part) => part.transcript != null && part.activity != null,
+                )
+                .length,
+            audio.length,
+          );
           notifyListeners();
-          unawaited(_transcribe(key, needsText: part.transcript == null));
+          unawaited(_transcribe(key, needsText: needsText));
           return;
         }
       }
@@ -810,6 +833,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
       }
       if (!recording.hasSpeakerSegments) {
         diarizingId = recording.id;
+        _reportQueueTask(recording.id, AppTaskKind.speakerRecognition);
         notifyListeners();
         unawaited(_runDiarize(recording.id));
         return;
@@ -820,11 +844,43 @@ class QuickRecordingLibrary extends ChangeNotifier {
             segments.isNotEmpty &&
             part.localSpeakers == null) {
           speakerTranscribing = (recording.id, part.index);
+          _reportQueueTask(
+            recording.id,
+            AppTaskKind.speakerRecognition,
+          ).updateClips(
+            recording.speakerLocalDoneCount,
+            recording.speakerPartTotal,
+          );
           notifyListeners();
           unawaited(_runSpeakerLocalPart(recording.id, part.index, segments));
           return;
         }
       }
+    }
+  }
+
+  AppTask _reportQueueTask(
+    String id,
+    AppTaskKind kind, {
+    String Function()? label,
+  }) {
+    final current = _queueTask;
+    if (_queueRecordingId == id && current?.kind == kind) return current!;
+    current?.finish();
+    _queueRecordingId = id;
+    return _queueTask = AppTasks.instance.start(kind, label: label);
+  }
+
+  void _continueQueue() {
+    if (_disposed) return;
+    notifyListeners();
+    _transcribeNext();
+    if (transcribing == null &&
+        diarizingId == null &&
+        speakerTranscribing == null) {
+      _queueTask?.finish();
+      _queueTask = null;
+      _queueRecordingId = null;
     }
   }
 
@@ -860,10 +916,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
       _manualSpeakerIds.remove(id);
     } finally {
       diarizingId = null;
-      if (!_disposed) {
-        notifyListeners();
-        _transcribeNext();
-      }
+      _continueQueue();
     }
   }
 
@@ -902,10 +955,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
       _manualSpeakerIds.remove(id);
     } finally {
       speakerTranscribing = null;
-      if (!_disposed) {
-        notifyListeners();
-        _transcribeNext();
-      }
+      _continueQueue();
     }
   }
 
@@ -942,10 +992,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
       _failed.add(key);
     } finally {
       transcribing = null;
-      if (!_disposed) {
-        notifyListeners();
-        _transcribeNext();
-      }
+      _continueQueue();
     }
   }
 
@@ -1161,6 +1208,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _queueTask?.finish();
     if (_opened) channel.setMethodCallHandler(null);
     super.dispose();
   }

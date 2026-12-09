@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:mulit_ai_flutter/api/api_client.dart';
 import 'package:mulit_ai_flutter/chat/assistant_markdown.dart';
 import 'package:mulit_ai_flutter/core/app_platform.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
@@ -46,8 +47,6 @@ String _clipTime(int milliseconds) {
       ? seconds
       : '$seconds.${fraction.toString().padLeft(3, '0')}';
 }
-
-enum _ActiveRecordingJob { summary, correction, cloud, qwen }
 
 enum _DetailTab { transcript, summary }
 
@@ -483,9 +482,8 @@ class _QuickRecordingDetailScreenState
         };
   bool _editedVisibility = false;
   final _expandedSilence = <int>{};
-  _ActiveRecordingJob? _activeJob;
+  AppTask? _activeJob;
   bool _preparingJob = false;
-  String? _jobProgress;
   bool _exporting = false;
   bool _canceled = false;
   String? _error;
@@ -559,6 +557,7 @@ class _QuickRecordingDetailScreenState
   @override
   void dispose() {
     _canceled = true;
+    _activeJob?.finish();
     _client?.cancel();
     _voiceClient?.close();
     unawaited(_onPosition?.cancel());
@@ -893,7 +892,6 @@ class _QuickRecordingDetailScreenState
     if (_activeJob != null || _preparingJob) return;
     setState(() {
       _preparingJob = true;
-      _jobProgress = null;
       _canceled = false;
       _error = null;
       _showSettingsShortcut = false;
@@ -939,10 +937,7 @@ class _QuickRecordingDetailScreenState
           )
           .join('\n');
       if (!await widget.summaryAccess() || !mounted || _canceled) return;
-      setState(() {
-        _preparingJob = false;
-        _activeJob = _ActiveRecordingJob.summary;
-      });
+      _startJob(AppTaskKind.recordingSummary);
       final startMs = chosen.first.offsetMs;
       final endMs = chosen.last.endMs;
       final fingerprint = quickRecordingSummaryFingerprint(
@@ -978,13 +973,7 @@ class _QuickRecordingDetailScreenState
         setState(() => _error = T('i18n.quick_recording_summary_failed'));
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _preparingJob = false;
-          _activeJob = null;
-          _jobProgress = null;
-        });
-      }
+      _finishJob();
     }
   }
 
@@ -992,7 +981,6 @@ class _QuickRecordingDetailScreenState
     if (_activeJob != null || _preparingJob) return;
     setState(() {
       _preparingJob = true;
-      _jobProgress = null;
       _canceled = false;
       _error = null;
       _showSettingsShortcut = false;
@@ -1021,10 +1009,7 @@ class _QuickRecordingDetailScreenState
         return;
       }
       if (!await widget.summaryAccess() || !mounted || _canceled) return;
-      setState(() {
-        _preparingJob = false;
-        _activeJob = _ActiveRecordingJob.correction;
-      });
+      final job = _startJob(AppTaskKind.transcriptCorrection);
       await correctQuickRecording(
         parts: chosen,
         provider: provider,
@@ -1038,14 +1023,7 @@ class _QuickRecordingDetailScreenState
           batch,
         ),
         onProgress: (done, total) {
-          if (mounted && !_canceled) {
-            setState(
-              () => _jobProgress = F('i18n.quick_correction_progress', [
-                done,
-                total,
-              ]),
-            );
-          }
+          if (!_canceled) job.updateClips(done, total);
         },
       );
       if (mounted && !_canceled) {
@@ -1065,13 +1043,7 @@ class _QuickRecordingDetailScreenState
         setState(() => _error = T('i18n.quick_correction_failed'));
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _preparingJob = false;
-          _activeJob = null;
-          _jobProgress = null;
-        });
-      }
+      _finishJob();
     }
   }
 
@@ -1079,7 +1051,6 @@ class _QuickRecordingDetailScreenState
     if (_activeJob != null || _preparingJob || !recording.hasAudio) return;
     setState(() {
       _preparingJob = true;
-      _jobProgress = null;
       _canceled = false;
       _error = null;
       _showSettingsShortcut = false;
@@ -1167,10 +1138,7 @@ class _QuickRecordingDetailScreenState
       );
       if (confirmed != true || !mounted || _canceled) return;
       if (!await widget.summaryAccess() || !mounted || _canceled) return;
-      setState(() {
-        _preparingJob = false;
-        _activeJob = _ActiveRecordingJob.cloud;
-      });
+      final job = _startJob(AppTaskKind.cloudTranscription);
       await cloudTranscribeQuickRecording(
         parts: targets,
         voice: voice,
@@ -1179,12 +1147,7 @@ class _QuickRecordingDetailScreenState
         canceled: () => _canceled || !mounted,
         clientChanged: (client) => _voiceClient = client,
         onProgress: (done, total) {
-          if (mounted && !_canceled) {
-            setState(
-              () =>
-                  _jobProgress = F('i18n.quick_cloud_progress', [done, total]),
-            );
-          }
+          if (!_canceled) job.updateClips(done, total);
         },
         save: (batch) => widget.library.saveEdition(
           recording.id,
@@ -1209,13 +1172,7 @@ class _QuickRecordingDetailScreenState
         setState(() => _error = T('i18n.quick_cloud_failed'));
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _preparingJob = false;
-          _activeJob = null;
-          _jobProgress = null;
-        });
-      }
+      _finishJob();
     }
   }
 
@@ -1223,7 +1180,6 @@ class _QuickRecordingDetailScreenState
     if (_activeJob != null || _preparingJob || !recording.hasAudio) return;
     setState(() {
       _preparingJob = true;
-      _jobProgress = null;
       _canceled = false;
       _error = null;
       _showSettingsShortcut = false;
@@ -1262,6 +1218,10 @@ class _QuickRecordingDetailScreenState
         setState(() => _error = T('i18n.quick_cloud_no_audio'));
         return;
       }
+      final job = _startJob(
+        AppTaskKind.localTranscription,
+        label: () => T('i18n.quick_qwen_retranscribe'),
+      );
       var currentRecording = recording;
       if (currentRecording.canTranscribeSpeakers &&
           !currentRecording.hasSpeakerSegments) {
@@ -1274,11 +1234,7 @@ class _QuickRecordingDetailScreenState
         if (!mounted || _canceled) return;
         if (statuses[OfflineModelPack.speakers]?.installed == true &&
             autoSpeakers) {
-          setState(() {
-            _preparingJob = false;
-            _activeJob = _ActiveRecordingJob.qwen;
-            _jobProgress = T('i18n.quick_speakers_analyzing');
-          });
+          job.update(status: () => T('i18n.quick_speakers_analyzing'));
           await widget.library.ensureSpeakerSegments(currentRecording.id);
           if (!mounted || _canceled) return;
           currentRecording =
@@ -1286,15 +1242,12 @@ class _QuickRecordingDetailScreenState
         }
       }
       if (!_visibleVersions.contains(RecordingTextVersion.qwen)) {
-        _editedVisibility = true;
-        _visibleVersions = {..._visibleVersions, RecordingTextVersion.qwen};
+        setState(() {
+          _editedVisibility = true;
+          _visibleVersions = {..._visibleVersions, RecordingTextVersion.qwen};
+        });
         unawaited(_settings.saveVisibleTranscriptVersions(_visibleVersions));
       }
-      setState(() {
-        _preparingJob = false;
-        _activeJob = _ActiveRecordingJob.qwen;
-        _jobProgress = null;
-      });
       if (currentRecording.hasSpeakerSegments) {
         final qwenTargets = currentRecording.parts
             .where(
@@ -1310,14 +1263,7 @@ class _QuickRecordingDetailScreenState
           return;
         }
         var done = 0;
-        if (mounted && !_canceled) {
-          setState(
-            () => _jobProgress = F('i18n.quick_qwen_progress', [
-              done,
-              qwenTargets.length,
-            ]),
-          );
-        }
+        job.updateClips(done, qwenTargets.length);
         for (final part in qwenTargets) {
           if (_canceled || !mounted) {
             throw ApiException(T('i18n.reply_stopped'));
@@ -1341,14 +1287,7 @@ class _QuickRecordingDetailScreenState
             turns ?? const [],
           );
           done++;
-          if (mounted && !_canceled) {
-            setState(
-              () => _jobProgress = F('i18n.quick_qwen_progress', [
-                done,
-                qwenTargets.length,
-              ]),
-            );
-          }
+          if (!_canceled) job.updateClips(done, qwenTargets.length);
         }
       } else {
         await qwenTranscribeQuickRecording(
@@ -1360,12 +1299,7 @@ class _QuickRecordingDetailScreenState
           ),
           canceled: () => _canceled || !mounted,
           onProgress: (done, total) {
-            if (mounted && !_canceled) {
-              setState(
-                () =>
-                    _jobProgress = F('i18n.quick_qwen_progress', [done, total]),
-              );
-            }
+            if (!_canceled) job.updateClips(done, total);
           },
           save: (batch) => widget.library.saveEdition(
             currentRecording.id,
@@ -1392,13 +1326,7 @@ class _QuickRecordingDetailScreenState
         setState(() => _error = T('i18n.quick_qwen_failed'));
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _preparingJob = false;
-          _activeJob = null;
-          _jobProgress = null;
-        });
-      }
+      _finishJob();
     }
   }
 
@@ -1779,9 +1707,6 @@ class _QuickRecordingDetailScreenState
           ),
           _statusBanner(
             recording: recording,
-            transcribing: transcribing,
-            diarizing: diarizing,
-            speakerTranscribing: speakerTranscribing,
             retry: retry,
             speakerRetry: speakerRetry,
           ),
@@ -1813,90 +1738,36 @@ class _QuickRecordingDetailScreenState
     );
   }
 
-  String _activeJobTitle() => switch (_activeJob) {
-    _ActiveRecordingJob.summary => T('i18n.quick_recording_generate_summary'),
-    _ActiveRecordingJob.correction => T('i18n.quick_correct_text'),
-    _ActiveRecordingJob.qwen => T('i18n.quick_qwen_retranscribe'),
-    _ActiveRecordingJob.cloud => T('i18n.quick_cloud_retranscribe'),
-    null => T('i18n.quick_recording_ai_summary'),
-  };
-
   Widget _statusBanner({
     required QuickRecording recording,
-    required bool transcribing,
-    required bool diarizing,
-    required bool speakerTranscribing,
     required bool retry,
     required bool speakerRetry,
   }) {
-    final isRecording = recording.phase == QuickRecordingPhase.recording;
-    final showBackgroundWork =
-        isRecording ||
-        recording.waitingForWatch ||
-        transcribing ||
-        diarizing ||
-        speakerTranscribing;
-    final backgroundPrimary = diarizing
-        ? T('i18n.quick_speakers_analyzing')
-        : speakerTranscribing
-        ? F('i18n.quick_speakers_progress', [
-            recording.speakerLocalDoneCount,
-            recording.speakerPartTotal,
-          ])
-        : transcribing
-        ? F('i18n.quick_recording_progress', [
-            recording.transcribedCount,
-            recording.parts.length,
-          ])
-        : recording.waitingForWatch
-        ? F('i18n.quick_recording_waiting_parts', [
-            recording.parts.length,
-            recording.expectedCount,
-          ])
-        : T('i18n.quick_recording_sync_hint');
-    final showSyncHint =
-        isRecording &&
-        (diarizing ||
-            speakerTranscribing ||
-            transcribing ||
-            recording.waitingForWatch);
-
+    final recordingOnWatch =
+        recording.phase == QuickRecordingPhase.recording &&
+        _phoneRecorder.activeId != recording.id;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (!recording.hasAudio && recording.parts.isNotEmpty)
           _audioRemovedBanner(),
-        if (_activeJob != null)
+        if (recording.waitingForWatch || recordingOnWatch)
           _bannerContainer(
-            leading: const CupertinoActivityIndicator(),
-            title: _jobProgress ?? _activeJobTitle(),
-            subtitle: _jobProgress == null ? null : _activeJobTitle(),
-            trailing: CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              minimumSize: const Size(44, 28),
-              onPressed: _cancelActiveJob,
-              child: Text(
-                T('i18n.cancel'),
-                style: TextStyle(fontSize: 13, color: IosColors.destructive),
-              ),
-            ),
-          )
-        else if (showBackgroundWork)
-          _bannerContainer(
-            leading: transcribing || diarizing || speakerTranscribing
-                ? const CupertinoActivityIndicator()
-                : isRecording
+            leading: recordingOnWatch
                 ? Icon(CupertinoIcons.waveform, size: 16, color: IosColors.blue)
                 : const Icon(
                     CupertinoIcons.arrow_2_circlepath,
                     size: 16,
                     color: Colors.orange,
                   ),
-            title: backgroundPrimary,
-            subtitle: showSyncHint
+            title: recording.waitingForWatch
+                ? F('i18n.quick_recording_waiting_parts', [
+                    recording.parts.length,
+                    recording.expectedCount,
+                  ])
+                : T('i18n.quick_recording_sync_hint'),
+            subtitle: recordingOnWatch && recording.waitingForWatch
                 ? T('i18n.quick_recording_sync_hint')
-                : transcribing && !diarizing && !speakerTranscribing
-                ? 'SenseVoiceSmall'
                 : null,
           ),
         if (retry)
@@ -2374,18 +2245,17 @@ class _QuickRecordingDetailScreenState
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 13, color: IosColors.secondary),
                   ),
-                  if (summaryVersion != null ||
-                      _activeJob == _ActiveRecordingJob.summary) ...[
+                  if (summaryVersion != null || _isSummarizing) ...[
                     const SizedBox(height: 16),
                     CupertinoButton.filled(
-                      onPressed: _activeJob == _ActiveRecordingJob.summary
-                          ? _cancelActiveJob
+                      onPressed: _isSummarizing
+                          ? _cancelSummary
                           : (!busy && summaryVersion != null)
                           ? () => _summarize(recording, summaryVersion)
                           : null,
                       child: Text(
                         T(
-                          _activeJob == _ActiveRecordingJob.summary
+                          _isSummarizing
                               ? 'i18n.quick_recording_cancel_summary'
                               : 'i18n.quick_recording_generate_summary',
                         ),
@@ -2452,14 +2322,14 @@ class _QuickRecordingDetailScreenState
                       child: CupertinoButton(
                         color: IosColors.surface,
                         borderRadius: BorderRadius.circular(12),
-                        onPressed: _activeJob == _ActiveRecordingJob.summary
-                            ? _cancelActiveJob
+                        onPressed: _isSummarizing
+                            ? _cancelSummary
                             : (!busy && summaryVersion != null)
                             ? () => _summarize(recording, summaryVersion)
                             : null,
                         child: Text(
                           T(
-                            _activeJob == _ActiveRecordingJob.summary
+                            _isSummarizing
                                 ? 'i18n.quick_recording_cancel_summary'
                                 : 'i18n.quick_summary_regenerate',
                           ),
@@ -2608,8 +2478,35 @@ class _QuickRecordingDetailScreenState
     );
   }
 
+  bool get _isSummarizing => _activeJob?.kind == AppTaskKind.recordingSummary;
+
+  AppTask _startJob(AppTaskKind kind, {String Function()? label}) {
+    final job = AppTasks.instance.start(
+      kind,
+      label: label,
+      onCancel: _cancelActiveJob,
+    );
+    setState(() {
+      _preparingJob = false;
+      _activeJob = job;
+    });
+    return job;
+  }
+
+  void _finishJob() {
+    _activeJob?.finish();
+    if (!mounted) return;
+    setState(() {
+      _activeJob = null;
+      _preparingJob = false;
+    });
+  }
+
+  VoidCallback? get _cancelSummary =>
+      _activeJob?.canCancel == true ? _activeJob!.cancel : null;
+
   void _cancelActiveJob() {
-    _canceled = true;
+    setState(() => _canceled = true);
     _client?.cancel();
     _voiceClient?.close();
   }
