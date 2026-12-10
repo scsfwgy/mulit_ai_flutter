@@ -4,8 +4,10 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
 import 'package:path/path.dart' as p;
 import 'package:record/record.dart';
 import 'package:uuid/uuid.dart';
@@ -86,12 +88,16 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   Timer? _ticker;
   Future<void> _serial = Future<void>.value();
   QuickRecordingLibrary? _library;
+  AppTask? _task;
+  bool _taskActionBusy = false;
+  String? _lastDiscardedId;
 
   PhoneQuickRecordingPhase get phase => _phase;
   bool get isActive => _phase != PhoneQuickRecordingPhase.idle;
   bool get isRecording => _phase == PhoneQuickRecordingPhase.recording;
   bool get isPaused => _phase == PhoneQuickRecordingPhase.paused;
   String? get activeId => _activeId;
+  String? get lastDiscardedId => _lastDiscardedId;
   String? get error => _error;
 
   int get elapsedMs {
@@ -107,33 +113,36 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   }
 
   void detachLibrary(QuickRecordingLibrary library) {
-    if (identical(_library, library)) {
+    if (!isActive && identical(_library, library)) {
       _library = null;
     }
   }
 
   Future<T> _enqueue<T>(Future<T> Function() action) {
     final completer = Completer<T>();
-    _serial = _serial
-        .catchError((Object _) {})
-        .then((_) async {
-          try {
-            completer.complete(await action());
-          } catch (error, stackTrace) {
-            completer.completeError(error, stackTrace);
-          }
-        });
+    _serial = _serial.catchError((Object _) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
     return completer.future;
   }
 
-  Future<bool> start(QuickRecordingLibrary library) => _enqueue(() async {
+  VoidCallback? get openActive => _task?.onOpen;
+
+  Future<bool> start(
+    QuickRecordingLibrary library, {
+    ValueChanged<String>? onOpen,
+  }) => _enqueue(() async {
     _library = library;
     _error = null;
     if (_phase != PhoneQuickRecordingPhase.idle) return false;
     final permitted = await _backend.hasPermission();
     if (!permitted) {
       _error = T('i18n.quick_phone_record_mic_denied');
-      notifyListeners();
+      _publish();
       return false;
     }
     final root = await library.resolveRoot();
@@ -148,18 +157,47 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     _partCount = 0;
     _recordedMs = 0;
     _phase = PhoneQuickRecordingPhase.recording;
-    await _writeState('recording');
     try {
+      await _writeState('recording');
       await _startNextClip();
     } catch (_) {
       _clearActiveState();
       await dir.delete(recursive: true);
       _error = T('i18n.audio_capture_failed_try_again');
-      notifyListeners();
+      _publish();
       return false;
     }
+    _task = AppTasks.instance.start(
+      AppTaskKind.phoneRecording,
+      onOpen: onOpen == null ? null : () => onOpen(id),
+      label: () => T(
+        isPaused
+            ? 'i18n.quick_phone_recording_paused'
+            : AppTaskKind.phoneRecording.labelKey,
+      ),
+      actions: () => [
+        (
+          labelKey: isPaused
+              ? 'i18n.quick_phone_record_resume'
+              : 'i18n.quick_phone_record_pause',
+          onPressed: _taskActionBusy
+              ? null
+              : () => _runTaskAction(
+                  () => isPaused ? resume(library) : pause(library),
+                ),
+          destructive: false,
+        ),
+        (
+          labelKey: 'i18n.quick_phone_record_finish',
+          onPressed: _taskActionBusy
+              ? null
+              : () => _runTaskAction(() => finish(library)),
+          destructive: true,
+        ),
+      ],
+    );
     _startTicker();
-    notifyListeners();
+    _publish();
     await _library?.refresh();
     return true;
   });
@@ -170,7 +208,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     _stopTimers();
     await _sealCurrentClip(nextPhase: 'paused');
     _phase = PhoneQuickRecordingPhase.paused;
-    notifyListeners();
+    _publish();
     await _library?.refresh();
   });
 
@@ -183,7 +221,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     final permitted = await _backend.hasPermission();
     if (!permitted) {
       _error = T('i18n.quick_phone_record_mic_denied');
-      notifyListeners();
+      _publish();
       return;
     }
     _revision++;
@@ -196,11 +234,11 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
       _revision++;
       await _writeState('paused');
       _error = T('i18n.audio_capture_failed_try_again');
-      notifyListeners();
+      _publish();
       return;
     }
     _startTicker();
-    notifyListeners();
+    _publish();
     await _library?.refresh();
   });
 
@@ -218,84 +256,84 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     final discard = _recordedMs < minimumQuickRecordingDurationMs;
     if (discard) {
       if (await dir.exists()) await dir.delete(recursive: true);
+      _lastDiscardedId = id;
     } else {
       _revision++;
       await _writeState('finished');
     }
     _clearActiveState();
-    notifyListeners();
+    _publish();
     await _library?.refresh();
     return discard ? null : id;
   });
 
-  Future<void> recoverInterrupted(QuickRecordingLibrary library) => _enqueue(
-    () async {
-      final root = await library.resolveRoot();
-      if (!await root.exists()) return;
-      var changed = false;
-      await for (final entry in root.list(followLinks: false)) {
-        if (entry is! Directory) continue;
-        final id = p.basename(entry.path);
-        if (!_idPattern.hasMatch(id) || id == _activeId) continue;
-        final stateFile = File(p.join(entry.path, 'state.json'));
-        if (!await stateFile.exists()) continue;
-        Map<String, Object?>? state;
-        try {
-          final decoded = jsonDecode(await stateFile.readAsString());
-          if (decoded is Map<String, Object?>) state = decoded;
-        } catch (_) {
-          continue;
-        }
-        if (state == null ||
-            state['source'] != 'phone' ||
-            state['phase'] != 'recording') {
-          continue;
-        }
-        final capturing = File(p.join(entry.path, 'capturing.m4a'));
-        if (await capturing.exists()) {
-          await capturing.delete();
-        }
-        var partCount = 0;
-        var recordedMs = 0;
-        await for (final item in entry.list(followLinks: false)) {
-          if (item is! File) continue;
-          final name = p.basename(item.path);
-          if (!name.startsWith('part-') || p.extension(name) != '.json') {
+  Future<void> recoverInterrupted(QuickRecordingLibrary library) =>
+      _enqueue(() async {
+        final root = await library.resolveRoot();
+        if (!await root.exists()) return;
+        var changed = false;
+        await for (final entry in root.list(followLinks: false)) {
+          if (entry is! Directory) continue;
+          final id = p.basename(entry.path);
+          if (!_idPattern.hasMatch(id) || id == _activeId) continue;
+          final stateFile = File(p.join(entry.path, 'state.json'));
+          if (!await stateFile.exists()) continue;
+          Map<String, Object?>? state;
+          try {
+            final decoded = jsonDecode(await stateFile.readAsString());
+            if (decoded is Map<String, Object?>) state = decoded;
+          } catch (_) {
             continue;
           }
-          try {
-            final manifest = jsonDecode(await item.readAsString());
-            if (manifest is Map<String, Object?>) {
-              final idx = (manifest['index'] as num?)?.toInt();
-              final startedAt = (manifest['startedAt'] as num?)?.toInt();
-              final durationMs = (manifest['durationMs'] as num?)?.toInt();
-              if (idx != null &&
-                  startedAt != null &&
-                  durationMs != null &&
-                  durationMs > 0) {
-                partCount = partCount > idx + 1 ? partCount : idx + 1;
-                recordedMs += durationMs;
-              }
+          if (state == null ||
+              state['source'] != 'phone' ||
+              state['phase'] != 'recording') {
+            continue;
+          }
+          final capturing = File(p.join(entry.path, 'capturing.m4a'));
+          if (await capturing.exists()) {
+            await capturing.delete();
+          }
+          var partCount = 0;
+          var recordedMs = 0;
+          await for (final item in entry.list(followLinks: false)) {
+            if (item is! File) continue;
+            final name = p.basename(item.path);
+            if (!name.startsWith('part-') || p.extension(name) != '.json') {
+              continue;
             }
-          } catch (_) {}
+            try {
+              final manifest = jsonDecode(await item.readAsString());
+              if (manifest is Map<String, Object?>) {
+                final idx = (manifest['index'] as num?)?.toInt();
+                final startedAt = (manifest['startedAt'] as num?)?.toInt();
+                final durationMs = (manifest['durationMs'] as num?)?.toInt();
+                if (idx != null &&
+                    startedAt != null &&
+                    durationMs != null &&
+                    durationMs > 0) {
+                  partCount = partCount > idx + 1 ? partCount : idx + 1;
+                  recordedMs += durationMs;
+                }
+              }
+            } catch (_) {}
+          }
+          if (partCount == 0) {
+            await entry.delete(recursive: true);
+          } else {
+            final next = Map<String, Object?>.from(state)
+              ..['phase'] = 'finished'
+              ..['partCount'] = partCount
+              ..['recordedMs'] = recordedMs
+              ..['revision'] = ((state['revision'] as num?)?.toInt() ?? 0) + 1;
+            await _writeJsonAtomically(stateFile, next);
+          }
+          changed = true;
         }
-        if (partCount == 0) {
-          await entry.delete(recursive: true);
-        } else {
-          final next = Map<String, Object?>.from(state)
-            ..['phase'] = 'finished'
-            ..['partCount'] = partCount
-            ..['recordedMs'] = recordedMs
-            ..['revision'] = ((state['revision'] as num?)?.toInt() ?? 0) + 1;
-          await _writeJsonAtomically(stateFile, next);
+        if (changed) {
+          await library.refresh();
         }
-        changed = true;
-      }
-      if (changed) {
-        await library.refresh();
-      }
-    },
-  );
+      });
 
   Future<void> _startNextClip() async {
     final dir = _activeDir!;
@@ -313,7 +351,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
           await _sealCurrentClip(nextPhase: 'recording');
           if (_phase == PhoneQuickRecordingPhase.recording) {
             await _startNextClip();
-            notifyListeners();
+            _publish();
           }
           await _library?.refresh();
         }),
@@ -339,7 +377,9 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
 
     if (await capturing.exists()) {
       final bytes = await capturing.readAsBytes();
-      if (elapsedClip > 0 && bytes.isNotEmpty && bytes.length <= 4 * 1024 * 1024) {
+      if (elapsedClip > 0 &&
+          bytes.isNotEmpty &&
+          bytes.length <= 4 * 1024 * 1024) {
         final index = _partCount;
         final checksum = sha256.convert(bytes).toString();
         final audioFile = File(p.join(dir.path, 'part-$index.m4a'));
@@ -393,10 +433,30 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     await temp.rename(file.path);
   }
 
+  void _publish() {
+    _task?.update(status: () => _error ?? formatRecordingDuration(elapsedMs));
+    notifyListeners();
+  }
+
+  Future<void> _runTaskAction(Future<void> Function() action) async {
+    if (_taskActionBusy) return;
+    _taskActionBusy = true;
+    _error = null;
+    _publish();
+    try {
+      await action();
+    } on Exception {
+      _error = T('i18n.audio_capture_failed_try_again');
+    } finally {
+      _taskActionBusy = false;
+      _publish();
+    }
+  }
+
   void _startTicker() {
     _ticker?.cancel();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (isRecording) notifyListeners();
+      if (isRecording) _publish();
     });
   }
 
@@ -408,6 +468,8 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   }
 
   void _clearActiveState() {
+    _task?.finish();
+    _task = null;
     _stopTimers();
     _phase = PhoneQuickRecordingPhase.idle;
     _activeId = null;
@@ -421,6 +483,8 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
 
   @override
   void dispose() {
+    _task?.finish();
+    _task = null;
     _stopTimers();
     unawaited(_backend.dispose());
     super.dispose();

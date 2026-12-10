@@ -121,6 +121,21 @@ class OfflineSpeechRecognizer private constructor(context: Context) {
     fun transcribeFile(file: File, model: Model = Model.SENSE_VOICE): String =
         runOnQueue { decode(readClip(file), model) }
 
+    fun waveformFile(file: File): ByteArray {
+        val samples = readClip(file)
+        val count = minOf(128, samples.size)
+        return ByteArray(count) { index ->
+            val start = index * samples.size / count
+            val end = (index + 1) * samples.size / count
+            var peak = 0f
+            for (position in start until end) {
+                val sample = samples[position]
+                if (sample.isFinite()) peak = maxOf(peak, kotlin.math.abs(sample))
+            }
+            kotlin.math.round(minOf(1f, peak) * 255).toInt().toByte()
+        }
+    }
+
     fun pcmFile(file: File): ByteArray =
         runOnQueue {
             val samples = readClip(file)

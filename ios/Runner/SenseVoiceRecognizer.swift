@@ -101,6 +101,28 @@ final class SenseVoiceRecognizer {
     }
   }
 
+  private let waveformQueue = DispatchQueue(label: "recording-waveform", qos: .utility)
+
+  func waveformFile(_ url: URL, completion: @escaping (Result<Data, Error>) -> Void) {
+    waveformQueue.async {
+      let outcome = Result {
+        let samples = try self.readClip(url)
+        let count = min(128, samples.count)
+        let peaks = (0..<count).map { index -> UInt8 in
+          let start = index * samples.count / count
+          let end = (index + 1) * samples.count / count
+          var peak: Float = 0
+          for sample in samples[start..<end] where sample.isFinite {
+            peak = max(peak, abs(sample))
+          }
+          return UInt8((min(peak, 1) * 255).rounded())
+        }
+        return Data(peaks)
+      }
+      DispatchQueue.main.async { completion(outcome) }
+    }
+  }
+
   func analyzeFile(_ url: URL, transcribe: Bool,
                    completion: @escaping (Result<[String: Any], Error>) -> Void) {
     queue.async {

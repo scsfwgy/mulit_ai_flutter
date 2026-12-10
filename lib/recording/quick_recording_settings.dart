@@ -219,9 +219,10 @@ Future<({RecordingTextVersion? model, bool configure})?> chooseRecordingAsr(
 );
 
 class QuickRecordingSettingsScreen extends StatefulWidget {
-  const QuickRecordingSettingsScreen({super.key, this.settings});
+  const QuickRecordingSettingsScreen({super.key, this.settings, this.library});
 
   final RecordingSettings? settings;
+  final QuickRecordingLibrary? library;
 
   @override
   State<QuickRecordingSettingsScreen> createState() =>
@@ -234,6 +235,7 @@ class _QuickRecordingSettingsScreenState
       widget.settings ?? RecordingSettings(ChatStore.instance);
   final _labels = <RecordingTask, String>{};
   bool _autoSpeakers = true;
+  RecordingTextVersion _defaultAsr = RecordingTextVersion.local;
 
   @override
   void initState() {
@@ -255,12 +257,40 @@ class _QuickRecordingSettingsScreenState
       };
     }
     final autoSpeakers = await _settings.autoIdentifySpeakers();
+    final defaults = await _settings.asrDefaults();
     if (mounted) {
       setState(() {
         _labels.addAll(labels);
         _autoSpeakers = autoSpeakers;
+        _defaultAsr = defaults.lastOrNull?.model ?? RecordingTextVersion.local;
       });
     }
+  }
+
+  Future<void> _chooseDefaultAsr() async {
+    final services = await _settings.cloudProviders();
+    if (!mounted) return;
+    final choice = await chooseRecordingAsr(
+      context,
+      services: services,
+      choosingDefault: true,
+      selected: _defaultAsr,
+    );
+    if (!mounted || choice == null) return;
+    if (choice.configure) {
+      await Navigator.push<void>(
+        context,
+        appPageRoute(builder: (_) => const VoiceSettingsScreen()),
+      );
+      return;
+    }
+    final model = choice.model;
+    if (model == null) return;
+    final defaults = await _settings.saveDefaultAsr(model);
+    final library = widget.library ?? QuickRecordingLibrary.shared;
+    library.setAsrDefaults(defaults);
+    if (mounted) setState(() => _defaultAsr = model);
+    await library.refresh();
   }
 
   Future<void> _pickText(RecordingTask task) async {
@@ -355,20 +385,18 @@ class _QuickRecordingSettingsScreenState
       child: ListView(
         children: [
           IosSection(
-            footer: T('i18n.quick_recording_settings_hint'),
+            title: 'i18n.quick_settings_transcription',
+            footer: 'i18n.quick_default_asr_hint',
             children: [
               IosRow(
-                title: T('i18n.quick_summary_model'),
-                subtitle: _labels[RecordingTask.summary],
-                onTap: () => _pickText(RecordingTask.summary),
+                title: 'i18n.quick_default_asr',
+                subtitle: _defaultAsr.modelLabel,
+                subtitleMaxLines: 2,
+                onTap: _chooseDefaultAsr,
               ),
               IosRow(
-                title: T('i18n.quick_correction_model'),
-                subtitle: _labels[RecordingTask.correction],
-                onTap: () => _pickText(RecordingTask.correction),
-              ),
-              IosRow(
-                title: T('i18n.voice_services'),
+                title: 'i18n.voice_services',
+                subtitle: 'i18n.quick_settings_voice_services_hint',
                 onTap: () => Navigator.push<void>(
                   context,
                   appPageRoute(builder: (_) => const VoiceSettingsScreen()),
@@ -378,7 +406,8 @@ class _QuickRecordingSettingsScreenState
           ),
           if (supportsSenseVoice)
             IosSection(
-              footer: T('i18n.quick_auto_speakers_hint'),
+              title: 'i18n.quick_settings_speakers',
+              footer: 'i18n.quick_auto_speakers_hint',
               children: [
                 IosRow(
                   title: T('i18n.quick_auto_speakers'),
@@ -394,6 +423,21 @@ class _QuickRecordingSettingsScreenState
                 ),
               ],
             ),
+          IosSection(
+            title: 'i18n.quick_settings_text_processing',
+            children: [
+              IosRow(
+                title: 'i18n.quick_correction_model',
+                subtitle: _labels[RecordingTask.correction],
+                onTap: () => _pickText(RecordingTask.correction),
+              ),
+              IosRow(
+                title: 'i18n.quick_summary_model',
+                subtitle: _labels[RecordingTask.summary],
+                onTap: () => _pickText(RecordingTask.summary),
+              ),
+            ],
+          ),
         ],
       ),
     ),

@@ -6,6 +6,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/app_language.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
@@ -13,6 +14,7 @@ import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_phone_recorder.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_settings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recordings_screen.dart';
+import 'package:mulit_ai_flutter/ui/app_task_header.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 
 class _FakeChatStore extends Fake implements ChatStore {
@@ -320,7 +322,7 @@ void main() {
   );
 
   testWidgets(
-    'the Android recording detail returns to the list after discarding a short recording',
+    'recording controls follow navigation and a discarded detail closes',
     (tester) async {
       final root = Directory.systemTemp.createTempSync('qr_phone_ui_');
       addTearDown(() {
@@ -346,11 +348,24 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          home: QuickRecordingsScreen(
-            summaryAccess: () async => true,
-            library: library,
-            recordingSettings: settings,
-            phoneRecorder: recorder,
+          builder: (_, child) => AppTaskHeader(child: child!),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => QuickRecordingsScreen(
+                      summaryAccess: () async => true,
+                      library: library,
+                      recordingSettings: settings,
+                      phoneRecorder: recorder,
+                    ),
+                  ),
+                ),
+                child: const Text('Open recordings'),
+              ),
+            ),
           ),
         ),
       );
@@ -358,6 +373,8 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
       await tester.pump();
 
+      await tester.tap(find.text('Open recordings'));
+      await tester.pumpAndSettle();
       expect(find.byIcon(CupertinoIcons.mic_fill), findsOneWidget);
       expect(find.text(T('i18n.quick_phone_record_start')), findsOneWidget);
 
@@ -380,7 +397,50 @@ void main() {
       expect(find.text(T('i18n.quick_phone_record_pause')), findsOneWidget);
       expect(find.text(T('i18n.quick_phone_record_finish')), findsOneWidget);
 
-      await tester.tap(find.text(T('i18n.quick_phone_record_pause')));
+      final download = AppTasks.instance.start(AppTaskKind.modelDownload);
+      final analysis = AppTasks.instance.start(AppTaskKind.audioAnalysis);
+      addTearDown(() {
+        download.finish();
+        analysis.finish();
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('正在处理 2 项任务'), findsOneWidget);
+      expect(find.text(T('i18n.quick_phone_record_pause')), findsOneWidget);
+      expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
+      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.pumpAndSettle();
+      expect(find.byType(QuickRecordingsScreen), findsNothing);
+      expect(find.text('Open recordings'), findsOneWidget);
+      expect(
+        find.textContaining(T('i18n.quick_phone_recording_active')),
+        findsOneWidget,
+      );
+      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')));
+      await tester.pumpAndSettle();
+      expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
+      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.pumpAndSettle();
+      expect(find.text('Open recordings'), findsOneWidget);
+
+      Future<void> tapRecordingAction(String key) async {
+        final button = find.widgetWithText(CupertinoButton, T(key));
+        for (var attempt = 0;
+            attempt < 40 && tester.widget<CupertinoButton>(button).onPressed == null;
+            attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        expect(tester.widget<CupertinoButton>(button).onPressed, isNotNull);
+        await tester.tap(button);
+      }
+
+      await tapRecordingAction('i18n.quick_phone_record_pause');
       for (var i = 0; i < 40 && !recorder.isPaused; i++) {
         await tester.pump();
         await tester.runAsync(
@@ -395,13 +455,22 @@ void main() {
       );
       expect(find.text(T('i18n.quick_phone_record_resume')), findsOneWidget);
 
-      await tester.tap(
-        find.textContaining(T('i18n.quick_phone_recording_paused')),
-      );
+      await tapRecordingAction('i18n.quick_phone_record_resume');
+      for (var i = 0; i < 40 && !recorder.isRecording; i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pump();
+      expect(recorder.isRecording, isTrue);
+      await tester.tap(find.text('Open recordings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(CupertinoIcons.waveform));
       await tester.pumpAndSettle();
       expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
 
-      await tester.tap(find.text(T('i18n.quick_phone_record_finish')));
+      await tapRecordingAction('i18n.quick_phone_record_finish');
       for (var i = 0; i < 40 && (recorder.isActive || library.recordings.isNotEmpty); i++) {
         await tester.pump();
         await tester.runAsync(
@@ -412,6 +481,7 @@ void main() {
       expect(recorder.isActive, isFalse);
       expect(library.recordings, isEmpty);
       expect(find.byType(QuickRecordingDetailScreen), findsNothing);
+      expect(find.text(T('i18n.quick_phone_record_finish')), findsNothing);
 
       debugDefaultTargetPlatformOverride = null;
     },

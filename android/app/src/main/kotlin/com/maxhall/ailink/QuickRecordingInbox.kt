@@ -340,7 +340,7 @@ class QuickRecordingInbox(context: Context) : MethodChannel.MethodCallHandler {
                 }
             }
 
-            "transcribe", "analyze", "pcm" -> {
+            "transcribe", "analyze", "pcm", "waveform" -> {
                 val id = call.argument<String>("id")
                 val index = call.argument<Int>("index")
                 if (!QuickRecordingStorage.validId(id) || index == null || index !in 0 until 1_000_000) {
@@ -354,6 +354,11 @@ class QuickRecordingInbox(context: Context) : MethodChannel.MethodCallHandler {
                             "pcm" -> {
                                 val pcm = recognizer.pcmFile(audio)
                                 mainHandler.post { result.success(pcm) }
+                            }
+
+                            "waveform" -> {
+                                val waveform = recognizer.waveformFile(audio)
+                                mainHandler.post { result.success(waveform) }
                             }
 
                             "analyze" -> {

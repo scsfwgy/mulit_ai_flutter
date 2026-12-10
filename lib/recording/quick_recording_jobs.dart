@@ -64,6 +64,7 @@ class QuickRecordingJobs extends ChangeNotifier {
     recording.id,
     AppTaskKind.recordingSummary,
     failureKey: 'i18n.quick_recording_summary_failed',
+    modelErrorSettings: true,
     work: (job) async {
       final start = parts.first.offsetMs;
       final end = parts.last.endMs;

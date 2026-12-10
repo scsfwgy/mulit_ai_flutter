@@ -90,19 +90,40 @@ Future<String> summarizeQuickRecording({
   required bool Function() canceled,
   required void Function(ModelApiClient? client) clientChanged,
 }) async {
-  Future<String> request(String content, {required bool intermediate}) =>
-      _requestRecordingText(
-        content: content,
-        prompt: intermediate
-            ? 'i18n.quick_recording_intermediate_prompt'
-            : 'i18n.quick_recording_summary_prompt',
-        maxTokens: intermediate ? 640 : 1500,
-        provider: provider,
-        model: model,
-        apiKey: apiKey,
-        canceled: canceled,
-        clientChanged: clientChanged,
+  Future<String> request(String content, {required bool intermediate}) async {
+    final prompt = intermediate
+        ? 'i18n.quick_recording_intermediate_prompt'
+        : 'i18n.quick_recording_summary_prompt';
+    Future<String> send(int budget) => _requestRecordingText(
+      content: content,
+      prompt: prompt,
+      maxTokens: budget,
+      provider: provider,
+      model: model,
+      apiKey: apiKey,
+      canceled: canceled,
+      clientChanged: clientChanged,
+    );
+    try {
+      try {
+        return await send(4096);
+      } on ModelTurnException catch (error) {
+        if (error.code != 'output_limit' || canceled()) rethrow;
+        return await send(8192);
+      }
+    } on ModelTurnException catch (error) {
+      throw ApiException(
+        T(switch (error.code) {
+          'empty_response' => 'i18n.the_service_returned_no_text',
+          'output_limit' => 'i18n.quick_summary_output_limit',
+          'refused' => 'i18n.quick_summary_refused',
+          'provider_interrupted' => 'i18n.the_model_reply_did',
+          _ => 'i18n.the_service_returned_invalid_data',
+        }),
+        kind: ApiErrorKind.model,
       );
+    }
+  }
 
   var chunks = quickRecordingSummaryChunks(transcript);
   while (chunks.length > 1) {
@@ -133,31 +154,24 @@ Future<String> _requestRecordingText({
   if (canceled()) throw ApiException(T('i18n.reply_stopped'));
   final client = ModelApiClient(provider, apiKey);
   clientChanged(client);
-  final answer = StringBuffer();
   try {
-    final input = ChatMessage(
-      id: 0,
-      topicId: 0,
-      role: 'user',
-      content: content,
-      createdAt: 0,
-    );
-    await for (final delta in client.streamReply(
-      [input],
-      model,
+    final turn = await client.toolTurn(
+      model: model,
       systemPrompt: T(prompt),
-      maxTokens: maxTokens,
-      requireComplete: true,
-    )) {
-      answer.write(delta);
-    }
+      messages: [
+        {'role': 'user', 'content': content},
+      ],
+      tools: const [],
+      allowTools: false,
+      outputTokens: maxTokens,
+    );
     if (canceled()) throw ApiException(T('i18n.reply_stopped'));
-    final text = answer.toString().trim();
-    if (text.isEmpty) {
-      throw ApiException(T('i18n.quick_recording_summary_failed'));
+    if (turn.calls.isNotEmpty) {
+      throw const ModelTurnException('invalid_response');
     }
-    return text;
+    return turn.text;
   } finally {
+    client.cancel();
     clientChanged(null);
   }
 }
@@ -214,30 +228,17 @@ Future<void> correctQuickRecording({
   var length = 0;
   onProgress?.call(completed, targets.length);
 
-  Future<String> request(String content, int maxTokens) async {
-    if (canceled()) throw ApiException(T('i18n.reply_stopped'));
-    final client = ModelApiClient(provider, apiKey);
-    clientChanged(client);
-    try {
-      final turn = await client.toolTurn(
+  Future<String> request(String content, int maxTokens) =>
+      _requestRecordingText(
+        content: content,
+        prompt: 'i18n.quick_correction_prompt',
+        maxTokens: maxTokens,
+        provider: provider,
         model: model,
-        systemPrompt: T('i18n.quick_correction_prompt'),
-        messages: [
-          {'role': 'user', 'content': content},
-        ],
-        tools: const [],
-        allowTools: false,
-        outputTokens: maxTokens,
+        apiKey: apiKey,
+        canceled: canceled,
+        clientChanged: clientChanged,
       );
-      if (turn.calls.isNotEmpty) {
-        throw const ModelTurnException('invalid_response');
-      }
-      return turn.text;
-    } finally {
-      client.cancel();
-      clientChanged(null);
-    }
-  }
 
   Future<void> flush() async {
     if (batch.isEmpty || canceled()) return;

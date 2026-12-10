@@ -43,7 +43,7 @@ final class QuickRecordingInbox {
             try self.delete(folder.lastPathComponent)
           }
         }
-      case "transcribe", "analyze", "pcm":
+      case "transcribe", "analyze", "pcm", "waveform":
         guard let id = args["id"] as? String, QuickRecordingWire.validID(id),
               let index = args["index"] as? Int, (0..<1_000_000).contains(index) else {
           result(FlutterError(code: "invalid_recording", message: nil, details: nil)); return
@@ -62,6 +62,10 @@ final class QuickRecordingInbox {
             case .success(let pcm): result(FlutterStandardTypedData(bytes: pcm))
             case .failure: result(FlutterError(code: "invalid_recording", message: nil, details: nil))
             }
+          }
+        } else if call.method == "waveform" {
+          recognizer.waveformFile(audio) {
+            self.reply($0.map { FlutterStandardTypedData(bytes: $0) }, result: result)
           }
         } else if call.method == "analyze" {
           recognizer.analyzeFile(audio, transcribe: args["transcribe"] as? Bool == true) {

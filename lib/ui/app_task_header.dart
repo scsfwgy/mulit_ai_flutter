@@ -24,7 +24,13 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
       listenable: tasks,
       child: widget.child,
       builder: (context, child) {
-        final active = tasks.active;
+        final recordings = tasks.active.where(
+          (task) => task.kind == AppTaskKind.phoneRecording,
+        );
+        final active = tasks.active
+            .where((task) => task.kind != AppTaskKind.phoneRecording)
+            .toList();
+        final hasTasks = recordings.isNotEmpty || active.isNotEmpty;
         final canExpand = active.length > 1;
         if (!canExpand) _expanded = false;
         final subjects = canExpand && !_expanded
@@ -33,7 +39,7 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
         final summary = F('i18n.app_task_running_count', [active.length]);
         return Column(
           children: [
-            if (active.isNotEmpty)
+            if (hasTasks)
               Material(
                 color: IosColors.surface,
                 child: SafeArea(
@@ -42,6 +48,8 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Column(
                       children: [
+                        for (final recording in recordings)
+                          _TaskRow(key: ObjectKey(recording), task: recording),
                         if (canExpand)
                           Semantics(
                             expanded: _expanded,
@@ -83,7 +91,7 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
                               ),
                             ),
                           ),
-                        if (!canExpand || _expanded)
+                        if (active.isNotEmpty && (!canExpand || _expanded))
                           ConstrainedBox(
                             constraints: BoxConstraints(
                               maxHeight:
@@ -106,7 +114,7 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
             Expanded(
               child: MediaQuery.removePadding(
                 context: context,
-                removeTop: active.isNotEmpty,
+                removeTop: hasTasks,
                 child: child!,
               ),
             ),
@@ -132,6 +140,51 @@ class _TaskRow extends StatelessWidget {
         (fraction == null
             ? T('i18n.app_task_working')
             : '${(fraction * 100).floor()}%');
+    if (task.kind == AppTaskKind.phoneRecording) {
+      final caption = Text(
+        '$title · $status',
+        style: TextStyle(
+          color: IosColors.label,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      );
+      return Row(
+        children: [
+          Icon(CupertinoIcons.mic_fill, size: 16, color: IosColors.destructive),
+          const SizedBox(width: 7),
+          Expanded(
+            child: task.onOpen == null
+                ? caption
+                : CupertinoButton(
+                    minimumSize: const Size(44, 44),
+                    padding: EdgeInsets.zero,
+                    alignment: AlignmentDirectional.centerStart,
+                    onPressed: task.onOpen,
+                    child: caption,
+                  ),
+          ),
+          for (final action in task.actions)
+            CupertinoButton(
+              minimumSize: const Size(44, 44),
+              padding: const EdgeInsetsDirectional.only(start: 8),
+              onPressed: action.onPressed,
+              child: Text(
+                T(action.labelKey),
+                style: TextStyle(
+                  color: action.onPressed == null
+                      ? IosColors.secondary
+                      : action.destructive
+                      ? IosColors.destructive
+                      : IosColors.blue,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+        ],
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 7),
       child: Column(

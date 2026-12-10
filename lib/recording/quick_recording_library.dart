@@ -1330,6 +1330,9 @@ class QuickRecordingLibrary extends ChangeNotifier {
   Future<Uint8List?> audioSamples(String id, int index) =>
       channel.invokeMethod<Uint8List>('pcm', {'id': id, 'index': index});
 
+  Future<Uint8List?> audioWaveform(String id, int index) =>
+      channel.invokeMethod<Uint8List>('waveform', {'id': id, 'index': index});
+
   Future<String?> transcribeClip(
     String id,
     int index, {

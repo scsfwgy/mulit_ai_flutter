@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 
 enum AppTaskKind {
+  phoneRecording('i18n.quick_phone_recording_active'),
   modelDownload('i18n.app_task_download'),
   localTranscription('i18n.app_task_local_asr'),
   systemTranscription('i18n.app_task_system_asr'),
@@ -20,6 +21,12 @@ enum AppTaskKind {
   final String labelKey;
 }
 
+typedef AppTaskAction = ({
+  String labelKey,
+  VoidCallback? onPressed,
+  bool destructive,
+});
+
 /// In-memory activity for the app header. An instance represents one execution,
 /// so multiple operations of the same kind can run and finish independently.
 class AppTask {
@@ -29,12 +36,16 @@ class AppTask {
     this._label,
     this._onCancel,
     this.subjectLabel,
+    this._actions,
+    this.onOpen,
   );
 
   final AppTasks _owner;
   final AppTaskKind kind;
   final String? subjectLabel;
+  final VoidCallback? onOpen;
   final String Function()? _label;
+  final List<AppTaskAction> Function()? _actions;
   VoidCallback? _onCancel;
   double? _fraction;
   String Function()? _status;
@@ -44,6 +55,7 @@ class AppTask {
   double? get fraction => _fraction;
   String? get status => _status?.call();
   bool get canCancel => _onCancel != null;
+  List<AppTaskAction> get actions => _actions?.call() ?? const [];
 
   void update({double? fraction, String Function()? status}) {
     if (_cancelling || !_owner._active.contains(this)) return;
@@ -118,8 +130,18 @@ class AppTasks extends ChangeNotifier {
     String Function()? label,
     String? subjectLabel,
     VoidCallback? onCancel,
+    List<AppTaskAction> Function()? actions,
+    VoidCallback? onOpen,
   }) {
-    final task = AppTask._(this, kind, label, onCancel, subjectLabel);
+    final task = AppTask._(
+      this,
+      kind,
+      label,
+      onCancel,
+      subjectLabel,
+      actions,
+      onOpen,
+    );
     _active.add(task);
     _changed();
     return task;

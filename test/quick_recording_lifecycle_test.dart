@@ -149,7 +149,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(CupertinoIcons.waveform));
       await tester.pumpAndSettle();
-      expect(find.text('录音段落 1'), findsOneWidget);
+      expect(find.text('录音段落 0\n\n录音段落 1'), findsOneWidget);
     },
     variant: const TargetPlatformVariant({TargetPlatform.iOS}),
   );
