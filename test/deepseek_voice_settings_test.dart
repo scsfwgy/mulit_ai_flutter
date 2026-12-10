@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
+import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_settings_screen.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -119,9 +120,16 @@ void main() {
             throw StateError('Unexpected secret operation');
         }
       });
+      messenger.setMockMethodCallHandler(SystemVoice.channel, (call) async {
+        if (call.method == 'offlineModelStatuses') {
+          return <String, Object?>{};
+        }
+        return null;
+      });
       addTearDown(() {
         messenger.setMockMethodCallHandler(database, null);
         messenger.setMockMethodCallHandler(secure, null);
+        messenger.setMockMethodCallHandler(SystemVoice.channel, null);
       });
       await tester.pumpWidget(const MaterialApp(home: VoiceSettingsScreen()));
       await tester.pumpAndSettle();
