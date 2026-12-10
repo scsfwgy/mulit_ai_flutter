@@ -74,6 +74,21 @@ class _FakeClipBackend implements QuickRecordingClipBackend {
   }
 }
 
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = Stopwatch()..start();
+  await tester.pump();
+  while (!condition() && deadline.elapsed < timeout) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -384,12 +399,10 @@ void main() {
       expect(find.text(T('i18n.quick_phone_record_start')), findsOneWidget);
 
       await tester.tap(find.text(T('i18n.quick_phone_record_start')));
-      for (var i = 0; i < 40 && (!recorder.isActive || library.recordings.isEmpty); i++) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-      }
+      await _pumpUntil(
+        tester,
+        () => recorder.isActive && library.recordings.isNotEmpty,
+      );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
 
@@ -433,25 +446,16 @@ void main() {
 
       Future<void> tapRecordingAction(String key) async {
         final button = find.widgetWithText(CupertinoButton, T(key));
-        for (var attempt = 0;
-            attempt < 40 && tester.widget<CupertinoButton>(button).onPressed == null;
-            attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
+        await _pumpUntil(
+          tester,
+          () => tester.widget<CupertinoButton>(button).onPressed != null,
+        );
         expect(tester.widget<CupertinoButton>(button).onPressed, isNotNull);
         await tester.tap(button);
       }
 
       await tapRecordingAction('i18n.quick_phone_record_pause');
-      for (var i = 0; i < 40 && !recorder.isPaused; i++) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-      }
+      await _pumpUntil(tester, () => recorder.isPaused);
       await tester.pump();
       expect(recorder.isPaused, isTrue);
       expect(
@@ -461,12 +465,7 @@ void main() {
       expect(find.text(T('i18n.quick_phone_record_resume')), findsOneWidget);
 
       await tapRecordingAction('i18n.quick_phone_record_resume');
-      for (var i = 0; i < 40 && !recorder.isRecording; i++) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-      }
+      await _pumpUntil(tester, () => recorder.isRecording);
       await tester.pump();
       expect(recorder.isRecording, isTrue);
       await tester.tap(find.text('Open recordings'));
@@ -476,12 +475,10 @@ void main() {
       expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
 
       await tapRecordingAction('i18n.quick_phone_record_finish');
-      for (var i = 0; i < 40 && (recorder.isActive || library.recordings.isNotEmpty); i++) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-      }
+      await _pumpUntil(
+        tester,
+        () => !recorder.isActive && library.recordings.isEmpty,
+      );
       await tester.pumpAndSettle();
       expect(recorder.isActive, isFalse);
       expect(library.recordings, isEmpty);
@@ -607,12 +604,10 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.text(T('i18n.quick_phone_record_start')));
-      for (var i = 0; i < 40 && (!recorder.isActive || library.recordings.isEmpty); i++) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-      }
+      await _pumpUntil(
+        tester,
+        () => recorder.isActive && library.recordings.isNotEmpty,
+      );
       await tester.pumpAndSettle();
       expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
 
@@ -628,13 +623,20 @@ void main() {
       // Open action sheet above detail, then finish (<5s discard) via header bar.
       await tester.tap(find.byTooltip(T('i18n.quick_more_actions')));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(CupertinoButton, T('i18n.quick_phone_record_finish')));
-      for (var i = 0; i < 40 && (recorder.isActive || library.recordings.isNotEmpty); i++) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-      }
+      final finishButton = find.widgetWithText(
+        CupertinoButton,
+        T('i18n.quick_phone_record_finish'),
+      );
+      await _pumpUntil(
+        tester,
+        () => tester.widget<CupertinoButton>(finishButton).onPressed != null,
+      );
+      expect(tester.widget<CupertinoButton>(finishButton).onPressed, isNotNull);
+      await tester.tap(finishButton);
+      await _pumpUntil(
+        tester,
+        () => !recorder.isActive && library.recordings.isEmpty,
+      );
       await tester.pumpAndSettle();
       // Dismiss the action sheet; detail route behind it was already removed.
       await tester.tap(find.text(T('i18n.cancel')));

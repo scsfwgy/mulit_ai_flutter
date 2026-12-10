@@ -239,18 +239,20 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
       return;
     }
     _revision++;
-    _phase = PhoneQuickRecordingPhase.recording;
-    await _writeState('recording');
     try {
+      await _writeState('recording');
       await _startNextClip();
     } catch (_) {
       _phase = PhoneQuickRecordingPhase.paused;
       _revision++;
-      await _writeState('paused');
+      try {
+        await _writeState('paused');
+      } catch (_) {}
       _error = T('i18n.audio_capture_failed_try_again');
       _publish();
       return;
     }
+    _phase = PhoneQuickRecordingPhase.recording;
     _startTicker();
     _publish();
     await _library?.refresh();
