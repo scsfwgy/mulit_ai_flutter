@@ -741,19 +741,53 @@ void main() {
       expect(find.text(T('i18n.offline_model_qwen_title')), findsOneWidget);
       expect(find.text(T('i18n.offline_model_speakers_title')), findsOneWidget);
       expect(
-        find.text(F('i18n.offline_model_installed_size', ['228 MB'])),
+        find.textContaining(F('i18n.offline_model_installed_size', ['228 MB'])),
         findsOneWidget,
       );
       expect(
-        find.text(F('i18n.offline_model_installed_size', ['1.00 GB'])),
+        find.textContaining(F('i18n.offline_model_installed_size', ['1.00 GB'])),
         findsOneWidget,
       );
       expect(
-        find.text(F('i18n.offline_model_not_downloaded', ['34 MB'])),
+        find.textContaining(F('i18n.offline_model_not_downloaded', ['34 MB'])),
         findsOneWidget,
       );
 
-      await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
+      const urlLauncher = MethodChannel('plugins.flutter.io/url_launcher');
+      final opened = <String>[];
+      messenger.setMockMethodCallHandler(urlLauncher, (call) async {
+        opened.add((call.arguments as Map)['url'] as String);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(urlLauncher, null));
+      final guide = find.text(T('i18n.offline_model_guide'));
+      for (final label in [
+        'SenseVoiceSmall · GitHub',
+        'Qwen3-ASR 0.6B · Hugging Face',
+        'pyannote Segmentation 3.0 · Hugging Face',
+        'CAM++ · ModelScope',
+      ]) {
+        await tester.ensureVisible(guide);
+        await tester.pumpAndSettle();
+        await tester.tap(guide);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+      expect(opened, [
+        'https://github.com/QwenAudio/SenseVoice',
+        'https://huggingface.co/Qwen/Qwen3-ASR-0.6B',
+        'https://huggingface.co/pyannote/segmentation-3.0',
+        'https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common',
+      ]);
+      Future<void> tapModel(String titleKey) async {
+        final title = find.text(T(titleKey));
+        await tester.ensureVisible(title);
+        await tester.pump();
+        await tester.tap(title);
+      }
+
+      await tapModel('i18n.offline_model_speakers_title');
       await tester.pumpAndSettle();
       expect(
         find.text(T('i18n.offline_model_speakers_download_title')),
@@ -811,7 +845,7 @@ void main() {
       expect(find.textContaining('60%'), findsOneWidget);
 
       // Tap while downloading to pause and keep partial cache on disk.
-      await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
+      await tapModel('i18n.offline_model_speakers_title');
       await tester.pumpAndSettle();
       expect(
         calls
@@ -821,14 +855,14 @@ void main() {
         {'pack': 'speakers'},
       );
       expect(
-        find.text(F('i18n.offline_model_partial_size', ['10.0 MB'])),
+        find.textContaining(F('i18n.offline_model_partial_size', ['10.0 MB'])),
         findsOneWidget,
       );
       expect(find.text(T('i18n.offline_model_download_failed')), findsNothing);
       expect(find.byType(LinearProgressIndicator), findsNothing);
 
       // Resume from partial cache without re-confirming first-time prompt.
-      await tester.tap(find.text(T('i18n.offline_model_speakers_title')));
+      await tapModel('i18n.offline_model_speakers_title');
       await tester.pumpAndSettle();
       expect(find.text(T('i18n.offline_model_resume_action')), findsOneWidget);
       expect(
@@ -842,11 +876,11 @@ void main() {
       speakerGate!.complete();
       await tester.pumpAndSettle();
       expect(
-        find.text(F('i18n.offline_model_installed_size', ['34.0 MB'])),
+        find.textContaining(F('i18n.offline_model_installed_size', ['34.0 MB'])),
         findsOneWidget,
       );
 
-      await tester.tap(find.text(T('i18n.offline_model_qwen_title')));
+      await tapModel('i18n.offline_model_qwen_title');
       await tester.pumpAndSettle();
       expect(find.text(T('i18n.offline_model_delete_title')), findsOneWidget);
       await tester.tap(find.text(T('i18n.delete')));
@@ -857,7 +891,7 @@ void main() {
         {'pack': 'qwen'},
       );
       expect(
-        find.text(F('i18n.offline_model_not_downloaded', ['1 GB'])),
+        find.textContaining(F('i18n.offline_model_not_downloaded', ['1 GB'])),
         findsOneWidget,
       );
       expect(await selectedPhoneAsrId(ChatStore.instance), senseVoiceId);
@@ -867,19 +901,26 @@ void main() {
         find.text(T('i18n.offline_model_sensevoice_title')),
         200,
       );
-      await tester.tap(find.text(T('i18n.offline_model_sensevoice_title')));
+      await tapModel('i18n.offline_model_sensevoice_title');
       await tester.pumpAndSettle();
       await tester.tap(find.text(T('i18n.delete')));
       await tester.pumpAndSettle();
       expect(
-        find.text(F('i18n.offline_model_not_downloaded', ['228 MB'])),
+        find.textContaining(F('i18n.offline_model_not_downloaded', ['228 MB'])),
         findsOneWidget,
       );
       expect(await selectedPhoneAsrId(ChatStore.instance), cloud.id);
       expect(await ChatStore.instance.setting('voice_asr_id'), cloud.id);
 
       // Selecting SenseVoiceSmall when not downloaded prompts download confirmation.
-      await tester.ensureVisible(find.text(T('i18n.transcription_service')));
+      await tester.scrollUntilVisible(
+        find.text(T('i18n.transcription_service')),
+        -120,
+        scrollable: find.descendant(
+          of: find.byType(VoiceSettingsScreen),
+          matching: find.byType(Scrollable),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text(T('i18n.transcription_service')));
       await tester.pumpAndSettle();

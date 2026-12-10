@@ -465,6 +465,50 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
     await _load();
   }
 
+  Future<void> _showOfflineModelGuide() async {
+    final url = await showAppModalPopup<String>(
+      context: context,
+      builder: (sheet) => CupertinoActionSheet(
+        title: Text(T('i18n.offline_model_guide')),
+        message: Text(
+          [
+            T('i18n.offline_model_comparison'),
+            T('i18n.offline_model_speakers_components'),
+          ].join('\n\n'),
+        ),
+        actions: [
+          for (final (title, url) in const [
+            (
+              'SenseVoiceSmall · GitHub',
+              'https://github.com/QwenAudio/SenseVoice',
+            ),
+            (
+              'Qwen3-ASR 0.6B · Hugging Face',
+              'https://huggingface.co/Qwen/Qwen3-ASR-0.6B',
+            ),
+            (
+              'pyannote Segmentation 3.0 · Hugging Face',
+              'https://huggingface.co/pyannote/segmentation-3.0',
+            ),
+            (
+              'CAM++ · ModelScope',
+              'https://www.modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common',
+            ),
+          ])
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(sheet, url),
+              child: Text(title),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(sheet),
+          child: Text(T('i18n.cancel')),
+        ),
+      ),
+    );
+    if (url != null && mounted) await openApiKeyHelp(context, url);
+  }
+
   List<Widget> _offlineModelRows(
     OfflineModelPack pack, {
     required String titleKey,
@@ -488,12 +532,17 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
             formatOfflineModelBytes(status.partialBytes),
           ])
         : F('i18n.offline_model_not_downloaded', [approxSize]);
+    final description = T(switch (pack) {
+      OfflineModelPack.senseVoice => 'i18n.offline_model_sensevoice_brief',
+      OfflineModelPack.qwen => 'i18n.offline_model_qwen_brief',
+      OfflineModelPack.speakers => 'i18n.offline_model_speakers_brief',
+    });
     final fraction = progress?.fraction;
     return [
       IosRow(
         title: T(titleKey),
-        subtitle: subtitle,
-        subtitleMaxLines: downloading ? 2 : 1,
+        subtitle: downloading ? subtitle : '$description\n$subtitle',
+        subtitleMaxLines: downloading ? 2 : 3,
         leading: Icon(icon, color: IosColors.blue),
         chevron: false,
         trailing: downloading
@@ -621,6 +670,14 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen>
                   titleKey: 'i18n.offline_model_speakers_title',
                   approxSize: '34 MB',
                   icon: CupertinoIcons.person_2,
+                ),
+                IosRow(
+                  title: 'i18n.offline_model_guide',
+                  leading: Icon(
+                    CupertinoIcons.info_circle,
+                    color: IosColors.blue,
+                  ),
+                  onTap: _showOfflineModelGuide,
                 ),
               ],
             ),
