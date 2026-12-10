@@ -137,7 +137,14 @@ class _QuickRecordingsScreenState extends State<QuickRecordingsScreen>
     final summaryAccess = widget.summaryAccess;
     PageRoute<void>? detailRoute;
     void open(String id) {
-      if (!navigator.mounted || detailRoute?.isCurrent == true) return;
+      if (!navigator.mounted) return;
+      final existing = detailRoute;
+      if (existing != null && existing.isActive) {
+        if (!existing.isCurrent) {
+          navigator.popUntil((route) => identical(route, existing));
+        }
+        return;
+      }
       final route = appPageRoute<void>(
         builder: (_) => QuickRecordingDetailScreen(
           id: id,
@@ -507,6 +514,7 @@ class _QuickRecordingDetailScreenState
   RecordingJobResult? _jobResult;
   bool _preparingJob = false;
   bool _exporting = false;
+  bool _closingDiscarded = false;
   String? _error;
   bool _showSettingsShortcut = false;
 
@@ -550,10 +558,18 @@ class _QuickRecordingDetailScreenState
   }
 
   void _phoneRecordingChanged() {
-    if (_phoneRecorder.lastDiscardedId != widget.id) return;
+    if (_closingDiscarded || _phoneRecorder.lastDiscardedId != widget.id) {
+      return;
+    }
+    _closingDiscarded = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route == null || !route.isActive) return;
+      if (route.isCurrent) {
         unawaited(Navigator.maybePop(context));
+      } else if (!route.isFirst) {
+        Navigator.of(context).removeRoute(route);
       }
     });
   }
@@ -2105,14 +2121,18 @@ class _QuickRecordingDetailScreenState
         retry && model == recording.automaticAsr && !model.isCloudModel;
     final retryCloud =
         model.isCloudModel && segments.any((part) => part.failedFor(model));
-    final active = _activeJob;
-    final canCancel = active?.canCancel == true;
+    final activeAsr = switch (_activeJob?.kind) {
+      AppTaskKind.localTranscription ||
+      AppTaskKind.cloudTranscription => _activeJob,
+      _ => null,
+    };
+    final canCancel = activeAsr?.canCancel == true;
     final failed = retryAutomatic || retryCloud;
     final progress = segments.isEmpty
         ? null
         : F('i18n.app_task_clip_count', [translated, segments.length]);
-    final status = active != null
-        ? (active.status ?? active.label)
+    final status = activeAsr != null
+        ? (activeAsr.status ?? activeAsr.label)
         : running
         ? T('i18n.app_task_working')
         : failed
@@ -2121,7 +2141,7 @@ class _QuickRecordingDetailScreenState
         ? T('i18n.quick_asr_waiting_upload')
         : null;
     final VoidCallback? onAction = canCancel
-        ? active!.cancel
+        ? activeAsr!.cancel
         : busy || !recording.hasAudio || running
         ? null
         : retryAutomatic
@@ -2170,12 +2190,12 @@ class _QuickRecordingDetailScreenState
                           status,
                           style: TextStyle(
                             fontSize: 13,
-                            color: !running && active == null && failed
+                            color: !running && activeAsr == null && failed
                                 ? IosColors.destructive
                                 : IosColors.secondary,
                           ),
                         ),
-                      if (progress != null && active == null)
+                      if (progress != null && activeAsr == null)
                         Text(
                           progress,
                           style: TextStyle(

@@ -205,8 +205,22 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   Future<void> pause(QuickRecordingLibrary library) => _enqueue(() async {
     _library = library;
     if (_phase != PhoneQuickRecordingPhase.recording) return;
+    _error = null;
     _stopTimers();
-    await _sealCurrentClip(nextPhase: 'paused');
+    try {
+      await _sealCurrentClip(nextPhase: 'paused');
+    } catch (_) {
+      _clipStartedAtMs = null;
+      _phase = PhoneQuickRecordingPhase.paused;
+      _revision++;
+      try {
+        await _writeState('paused');
+      } catch (_) {}
+      _error = T('i18n.audio_capture_failed_try_again');
+      _publish();
+      await _library?.refresh();
+      return;
+    }
     _phase = PhoneQuickRecordingPhase.paused;
     _publish();
     await _library?.refresh();
@@ -247,22 +261,41 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     if (_phase == PhoneQuickRecordingPhase.idle || _activeDir == null) {
       return null;
     }
+    _error = null;
     _stopTimers();
     final id = _activeId;
     final dir = _activeDir!;
+    var sealFailed = false;
     if (_phase == PhoneQuickRecordingPhase.recording) {
-      await _sealCurrentClip();
+      try {
+        await _sealCurrentClip();
+      } catch (_) {
+        _clipStartedAtMs = null;
+        sealFailed = true;
+      }
     }
     final discard = _recordedMs < minimumQuickRecordingDurationMs;
-    if (discard) {
-      if (await dir.exists()) await dir.delete(recursive: true);
-      _lastDiscardedId = id;
-    } else {
-      _revision++;
-      await _writeState('finished');
+    try {
+      if (discard) {
+        if (await dir.exists()) await dir.delete(recursive: true);
+        _lastDiscardedId = id;
+      } else {
+        if (sealFailed) {
+          final capturing = File(p.join(dir.path, 'capturing.m4a'));
+          if (await capturing.exists()) await capturing.delete();
+        }
+        _revision++;
+        await _writeState('finished');
+      }
+    } catch (_) {
+      sealFailed = true;
+    } finally {
+      _clearActiveState();
+      if (sealFailed) {
+        _error = T('i18n.audio_capture_failed_try_again');
+      }
+      _publish();
     }
-    _clearActiveState();
-    _publish();
     await _library?.refresh();
     return discard ? null : id;
   });

@@ -28,6 +28,23 @@ import 'sqflite_stub.dart';
 const _id = '7BD5B0EB-587A-4485-B4BD-87D971B0F915';
 const _start = 1796690000000;
 
+class _PendingSummaryHttpClient extends Fake implements HttpClient {
+  final request = Completer<HttpClientRequest>();
+
+  @override
+  set connectionTimeout(Duration? value) {}
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) => request.future;
+
+  @override
+  void close({bool force = false}) {
+    if (!request.isCompleted) {
+      request.completeError(const SocketException('Cancelled'));
+    }
+  }
+}
+
 class _FakeChatStore extends Fake implements ChatStore {
   final values = <String, String>{};
   final providerList = <ProviderConfig>[];
@@ -1902,6 +1919,310 @@ void main() {
       expect(copied, '这是总结正文');
 
       debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'segment transcription card ignores non-ASR active jobs like AI summary',
+    (tester) async {
+      final store = _FakeChatStore()
+        ..providerList.add(
+          const ProviderConfig(
+            id: 1,
+            name: 'LocalAI',
+            baseUrl: 'https://api.example.com/v1',
+            model: 'summary-model',
+            protocol: ApiProtocol.openAi,
+          ),
+        )
+        ..providerKeys[1] = 'test-key'
+        ..chatSelection = const ChatSelection(1, 'summary-model');
+
+      final root = Directory.systemTemp.createTempSync('qr_summary_isolation_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+      final library = QuickRecordingLibrary(root)
+        ..recordings = [
+          QuickRecording(
+            id: _id,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(_start),
+            phase: QuickRecordingPhase.finished,
+            expectedCount: 1,
+            parts: const [
+              QuickRecordingPart(
+                index: 0,
+                offsetMs: 0,
+                durationMs: 25000,
+                path: '/tmp/clip-0.m4a',
+                transcript: '这是需要总结的转写内容。',
+                audioBytes: 512,
+              ),
+            ],
+          ),
+        ];
+      addTearDown(library.dispose);
+
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        QuickRecordingLibrary.channel,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          QuickRecordingLibrary.channel,
+          null,
+        ),
+      );
+
+      final clients = <_PendingSummaryHttpClient>[];
+      await HttpOverrides.runZoned(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (_, child) => AppTaskHeader(child: child!),
+            home: QuickRecordingDetailScreen(
+              id: _id,
+              library: library,
+              summaryAccess: () async => true,
+              recordingSettings: RecordingSettings(store),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _openSummary(tester);
+        await tester.tap(find.text(T('i18n.quick_recording_generate_summary')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(
+            CupertinoDialogAction,
+            T('i18n.quick_recording_generate_summary'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final asrSection = find.ancestor(
+          of: find.text(T('i18n.quick_segment_transcription')),
+          matching: find.byType(IosSection),
+        );
+        expect(asrSection, findsOneWidget);
+        expect(
+          find.descendant(of: asrSection, matching: find.text(T('i18n.cancel'))),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: asrSection,
+            matching: find.text(T('i18n.quick_summary_generating')),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: asrSection,
+            matching: find.text(T('i18n.quick_start_asr')),
+          ),
+          findsNothing,
+        );
+        expect(find.text(T('i18n.quick_summary_generating')), findsOneWidget);
+        expect(
+          find.text(T('i18n.quick_recording_cancel_summary')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text(T('i18n.quick_recording_cancel_summary')));
+        await tester.pumpAndSettle();
+        for (final client in clients) {
+          client.close(force: true);
+        }
+        await tester.pumpAndSettle();
+      }, createHttpClient: (_) {
+        final client = _PendingSummaryHttpClient();
+        clients.add(client);
+        return client;
+      });
+    },
+  );
+
+  testWidgets(
+    'waveform caches peaks in memory and on disk and handles zero duration and retry',
+    (tester) async {
+      final root = Directory.systemTemp.createTempSync('qr_waveform_cache_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+      final dir = Directory('${root.path}/$_id')..createSync(recursive: true);
+      File('${dir.path}/state.json').writeAsStringSync(
+        jsonEncode({
+          'id': _id,
+          'createdAt': _start,
+          'revision': 1,
+          'phase': 'finished',
+          'partCount': 1,
+          'recordedMs': 25000,
+        }),
+      );
+      File('${dir.path}/part-0.json').writeAsStringSync(
+        jsonEncode({
+          'id': _id,
+          'index': 0,
+          'createdAt': _start,
+          'startedAt': _start,
+          'durationMs': 25000,
+        }),
+      );
+      final audioFile = File('${dir.path}/part-0.m4a')
+        ..writeAsBytesSync(List<int>.filled(10, 1));
+
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var waveformCalls = 0;
+      var failNextWaveform = false;
+      messenger.setMockMethodCallHandler(QuickRecordingLibrary.channel, (
+        call,
+      ) async {
+        if (call.method == 'waveform') {
+          waveformCalls++;
+          if (failNextWaveform) {
+            failNextWaveform = false;
+            throw PlatformException(code: 'busy');
+          }
+          return Uint8List.fromList([32, 192]);
+        }
+        if (call.method == 'deleteAudio') {
+          if (await audioFile.exists()) await audioFile.delete();
+          return null;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          QuickRecordingLibrary.channel,
+          null,
+        ),
+      );
+
+      final lib1 = QuickRecordingLibrary(root);
+      addTearDown(lib1.dispose);
+      await tester.runAsync(() => lib1.refresh());
+
+      // First render loads waveform once and writes disk cache.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingDetailScreen(
+            id: _id,
+            library: lib1,
+            summaryAccess: () async => true,
+            recordingSettings: RecordingSettings(_FakeChatStore()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(waveformCalls, 1);
+      final cacheFile = File('${dir.path}/waveform-0.json');
+      expect(cacheFile.existsSync(), isTrue);
+
+      // Reopening detail screen reuses memory cache without another channel call.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingDetailScreen(
+            id: _id,
+            library: lib1,
+            summaryAccess: () async => true,
+            recordingSettings: RecordingSettings(_FakeChatStore()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(waveformCalls, 1);
+
+      // A new library instance reads the disk cache with zero channel calls.
+      final lib2 = QuickRecordingLibrary(root);
+      addTearDown(lib2.dispose);
+      await tester.runAsync(() => lib2.refresh());
+      final diskPeaks = await tester.runAsync(() => lib2.audioWaveform(_id, 0));
+      expect(diskPeaks, Uint8List.fromList([32, 192]));
+      expect(waveformCalls, 1);
+
+      // Changing audioBytes invalidates both memory and disk cache.
+      audioFile.writeAsBytesSync(List<int>.filled(12, 2));
+      await tester.runAsync(() => lib2.refresh());
+      final updatedPeaks = await tester.runAsync(
+        () => lib2.audioWaveform(_id, 0),
+      );
+      expect(updatedPeaks, Uint8List.fromList([32, 192]));
+      expect(waveformCalls, 2);
+
+      // deleteAudio clears memory and disk waveform caches.
+      await tester.runAsync(() => lib2.deleteAudio(_id));
+      expect(lib2.cachedWaveform(_id, 0, audioBytes: 12), isNull);
+      expect(cacheFile.existsSync(), isFalse);
+
+      // Zero duration does not throw and transient error retries on update.
+      final retryLib = QuickRecordingLibrary();
+      addTearDown(retryLib.dispose);
+      QuickRecording makeRec(int tag, {int audioBytes = 64}) => QuickRecording(
+        id: _id,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(_start + tag),
+        phase: QuickRecordingPhase.finished,
+        expectedCount: 1,
+        parts: [
+          QuickRecordingPart(
+            index: 0,
+            offsetMs: 0,
+            durationMs: 25000,
+            path: '/part-0.m4a',
+            transcript: null,
+            audioBytes: audioBytes,
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingWaveform(
+            library: retryLib,
+            recording: makeRec(0, audioBytes: 65),
+            totalMs: 0,
+            positionMs: 0,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(waveformCalls, 3);
+
+      failNextWaveform = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingWaveform(
+            library: retryLib,
+            recording: makeRec(1, audioBytes: 64),
+            totalMs: 25000,
+            positionMs: 0,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(waveformCalls, 4);
+      expect(retryLib.cachedWaveform(_id, 0, audioBytes: 64), isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuickRecordingWaveform(
+            library: retryLib,
+            recording: makeRec(2, audioBytes: 64),
+            totalMs: 25000,
+            positionMs: 0,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(waveformCalls, 5);
+      expect(
+        retryLib.cachedWaveform(_id, 0, audioBytes: 64),
+        Uint8List.fromList([32, 192]),
+      );
     },
   );
 }

@@ -25,7 +25,7 @@ class QuickRecordingWaveform extends StatefulWidget {
 
 class _QuickRecordingWaveformState extends State<QuickRecordingWaveform> {
   static const _barCount = 96;
-  final _peaks = <(String, int), Uint8List?>{};
+  final _skipped = <(String, int)>{};
   Uint8List _levels = Uint8List(_barCount);
   bool _loading = false;
 
@@ -35,6 +35,7 @@ class _QuickRecordingWaveformState extends State<QuickRecordingWaveform> {
   @override
   void initState() {
     super.initState();
+    _levels = _buildLevels();
     _load();
   }
 
@@ -43,6 +44,9 @@ class _QuickRecordingWaveformState extends State<QuickRecordingWaveform> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.recording != widget.recording ||
         oldWidget.totalMs != widget.totalMs) {
+      if (oldWidget.recording != widget.recording) {
+        _skipped.clear();
+      }
       _levels = _buildLevels();
       _load();
     }
@@ -55,7 +59,15 @@ class _QuickRecordingWaveformState extends State<QuickRecordingWaveform> {
       while (mounted) {
         final part = widget.recording.parts
             .where(
-              (part) => part.hasAudio && !_peaks.containsKey(_source(part)),
+              (part) =>
+                  part.hasAudio &&
+                  widget.library.cachedWaveform(
+                        widget.recording.id,
+                        part.index,
+                        audioBytes: part.audioBytes,
+                      ) ==
+                      null &&
+                  !_skipped.contains(_source(part)),
             )
             .firstOrNull;
         if (part == null) break;
@@ -64,13 +76,16 @@ class _QuickRecordingWaveformState extends State<QuickRecordingWaveform> {
           peaks = await widget.library.audioWaveform(
             widget.recording.id,
             part.index,
+            audioBytes: part.audioBytes,
           );
         } on Exception {
           // Audio can be unavailable while a recording is syncing or being removed.
         }
         if (!mounted) break;
-        _peaks[_source(part)] = peaks;
-        if (peaks == null || peaks.isEmpty) continue;
+        if (peaks == null || peaks.isEmpty) {
+          _skipped.add(_source(part));
+          continue;
+        }
         final current = widget.recording.parts
             .where((candidate) => _source(candidate) == _source(part))
             .firstOrNull;
@@ -87,15 +102,21 @@ class _QuickRecordingWaveformState extends State<QuickRecordingWaveform> {
 
   Uint8List _buildLevels() {
     final levels = Uint8List(_barCount);
+    if (widget.totalMs <= 0) return levels;
     for (final part in widget.recording.parts) {
       if (!part.hasAudio) continue;
-      final peaks = _peaks[_source(part)];
+      final peaks = widget.library.cachedWaveform(
+        widget.recording.id,
+        part.index,
+        audioBytes: part.audioBytes,
+      );
       if (peaks != null) _addPart(levels, part, peaks);
     }
     return levels;
   }
 
   void _addPart(Uint8List levels, QuickRecordingPart part, Uint8List peaks) {
+    if (widget.totalMs <= 0 || peaks.isEmpty) return;
     for (var index = 0; index < peaks.length; index++) {
       final startMs = part.offsetMs + index * part.durationMs / peaks.length;
       final endMs =
@@ -118,7 +139,9 @@ class _QuickRecordingWaveformState extends State<QuickRecordingWaveform> {
   Widget build(BuildContext context) => CustomPaint(
     painter: _WaveformPainter(
       levels: _levels,
-      progress: widget.positionMs / widget.totalMs,
+      progress: widget.totalMs <= 0
+          ? 0
+          : (widget.positionMs / widget.totalMs).clamp(0.0, 1.0),
       played: IosColors.blue,
       unplayed: IosColors.secondary,
       rtl: Directionality.of(context) == TextDirection.rtl,

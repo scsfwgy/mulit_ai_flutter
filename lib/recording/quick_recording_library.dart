@@ -638,6 +638,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
   String? diarizingId;
   (String, int)? speakerTranscribing;
   final _failed = <(String, int)>{};
+  final _waveforms = <(String, int, int), Uint8List>{};
   final _speakerFailed = <String>{};
   final _manualSpeakerIds = <String>{};
   AppTask? _queueTask;
@@ -768,6 +769,8 @@ class QuickRecordingLibrary extends ChangeNotifier {
           });
           await _assignRecordingNumbers(root, loaded);
           recordings = loaded.reversed.toList();
+          final activeIds = {for (final item in recordings) item.id};
+          _waveforms.removeWhere((key, _) => !activeIds.contains(key.$1));
           loadFailed = false;
         } on FileSystemException {
           loadFailed = true;
@@ -1317,10 +1320,29 @@ class QuickRecordingLibrary extends ChangeNotifier {
     _failed.removeWhere((part) => part.$1 == id);
     _speakerFailed.remove(id);
     _manualSpeakerIds.remove(id);
+    _waveforms.removeWhere((key, _) => key.$1 == id);
   }
 
   Future<void> deleteAudio(String id) async {
     await channel.invokeMethod<void>('deleteAudio', {'id': id});
+    _waveforms.removeWhere((key, _) => key.$1 == id);
+    final root = _root;
+    if (root != null && _idPattern.hasMatch(id)) {
+      try {
+        final folder = Directory(p.join(root.path, id));
+        if (folder.existsSync()) {
+          for (final entry in folder.listSync(followLinks: false)) {
+            if (entry is File &&
+                p.basename(entry.path).startsWith('waveform-') &&
+                p.extension(entry.path) == '.json') {
+              entry.deleteSync();
+            }
+          }
+        }
+      } on Exception {
+        // Best-effort cleanup of cached waveform peaks.
+      }
+    }
     await refresh();
   }
 
@@ -1330,8 +1352,65 @@ class QuickRecordingLibrary extends ChangeNotifier {
   Future<Uint8List?> audioSamples(String id, int index) =>
       channel.invokeMethod<Uint8List>('pcm', {'id': id, 'index': index});
 
-  Future<Uint8List?> audioWaveform(String id, int index) =>
-      channel.invokeMethod<Uint8List>('waveform', {'id': id, 'index': index});
+  Uint8List? cachedWaveform(String id, int index, {required int audioBytes}) =>
+      audioBytes > 0 ? _waveforms[(id, index, audioBytes)] : null;
+
+  Future<Uint8List?> audioWaveform(
+    String id,
+    int index, {
+    int? audioBytes,
+  }) async {
+    final bytes =
+        audioBytes ??
+        byId(id)?.parts.where((p) => p.index == index).firstOrNull?.audioBytes;
+    final root = _root;
+    if (bytes != null && bytes > 0) {
+      final cached = _waveforms[(id, index, bytes)];
+      if (cached != null) return cached;
+      if (root != null && _idPattern.hasMatch(id)) {
+        try {
+          final cacheFile = File(p.join(root.path, id, 'waveform-$index.json'));
+          if (cacheFile.existsSync()) {
+            final saved = jsonDecode(cacheFile.readAsStringSync());
+            if (saved is Map<String, Object?> &&
+                saved['bytes'] == bytes &&
+                saved['peaks'] is String) {
+              final peaks = base64Decode(saved['peaks'] as String);
+              if (peaks.isNotEmpty) {
+                _waveforms[(id, index, bytes)] = peaks;
+                return peaks;
+              }
+            }
+          }
+        } on Exception {
+          // Corrupt or unreadable cache falls back to native decoding.
+        }
+      }
+    }
+    final peaks = await channel.invokeMethod<Uint8List>('waveform', {
+      'id': id,
+      'index': index,
+    });
+    if (peaks == null || peaks.isEmpty) return peaks;
+    if (bytes != null && bytes > 0) {
+      _waveforms[(id, index, bytes)] = peaks;
+      if (root != null && _idPattern.hasMatch(id)) {
+        try {
+          final folder = Directory(p.join(root.path, id));
+          final tombstone = File(p.join(root.path, 'deleted', id));
+          if (!tombstone.existsSync() && folder.existsSync()) {
+            _writeTextAtomicallySync(
+              p.join(folder.path, 'waveform-$index.json'),
+              jsonEncode({'bytes': bytes, 'peaks': base64Encode(peaks)}),
+            );
+          }
+        } on Exception {
+          // Disk cache write is best-effort; memory cache already holds peaks.
+        }
+      }
+    }
+    return peaks;
+  }
 
   Future<String?> transcribeClip(
     String id,
@@ -1547,6 +1626,12 @@ class QuickRecordingLibrary extends ChangeNotifier {
     final temp = File('$destination.partial');
     await temp.writeAsString(content, flush: true);
     await temp.rename(destination);
+  }
+
+  static void _writeTextAtomicallySync(String destination, String content) {
+    final temp = File('$destination.partial');
+    temp.writeAsStringSync(content, flush: true);
+    temp.renameSync(destination);
   }
 
   @override

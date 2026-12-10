@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/core/data.dart';
@@ -41,6 +42,7 @@ class _FakeClipBackend implements QuickRecordingClipBackend {
   String? currentPath;
   bool disposed = false;
   VoidCallback? onStop;
+  Object? stopError;
 
   @override
   Future<bool> hasPermission() async => permissionGranted;
@@ -55,6 +57,9 @@ class _FakeClipBackend implements QuickRecordingClipBackend {
   Future<String?> stop() async {
     stopCount++;
     onStop?.call();
+    if (stopError != null) {
+      throw stopError!;
+    }
     final path = currentPath;
     currentPath = null;
     if (path != null) {
@@ -482,6 +487,160 @@ void main() {
       expect(library.recordings, isEmpty);
       expect(find.byType(QuickRecordingDetailScreen), findsNothing);
       expect(find.text(T('i18n.quick_phone_record_finish')), findsNothing);
+
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  test(
+    'pause and finish recover cleanly when stopping the recorder throws',
+    () async {
+      final root = await Directory.systemTemp.createTemp('qr_phone_stop_err_');
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+
+      var now = DateTime(2026, 12, 10);
+      final backend = _FakeClipBackend();
+      final library = QuickRecordingLibrary(root);
+      final recorder = QuickRecordingPhoneRecorder(
+        backend: backend,
+        now: () => now,
+      );
+      addTearDown(() {
+        recorder.dispose();
+        library.dispose();
+      });
+
+      // Case 1: pause failure transitions to paused and records an error.
+      expect(await recorder.start(library), isTrue);
+      final shortId = recorder.activeId!;
+      backend.stopError = PlatformException(code: 'stop_failed');
+      await recorder.pause(library);
+      expect(recorder.phase, PhoneQuickRecordingPhase.paused);
+      expect(recorder.error, T('i18n.audio_capture_failed_try_again'));
+      expect(
+        AppTasks.instance.active
+            .where((task) => task.kind == AppTaskKind.phoneRecording)
+            .length,
+        1,
+      );
+
+      // Case 2: finish failure on a short recording clears state and header task.
+      final shortFinished = await recorder.finish(library);
+      expect(shortFinished, isNull);
+      expect(recorder.isActive, isFalse);
+      expect(
+        AppTasks.instance.active
+            .where((task) => task.kind == AppTaskKind.phoneRecording),
+        isEmpty,
+      );
+      expect(await Directory('${root.path}/$shortId').exists(), isFalse);
+
+      // Case 3: finish failure after a sealed >=5s clip finalizes cleanly.
+      backend.stopError = null;
+      expect(await recorder.start(library), isTrue);
+      final longId = recorder.activeId!;
+      now = now.add(const Duration(seconds: 6));
+      await recorder.pause(library);
+      await recorder.resume(library);
+      backend.stopError = PlatformException(code: 'stop_failed');
+      final longFinished = await recorder.finish(library);
+      expect(longFinished, longId);
+      expect(recorder.isActive, isFalse);
+      expect(recorder.error, T('i18n.audio_capture_failed_try_again'));
+      expect(
+        AppTasks.instance.active
+            .where((task) => task.kind == AppTaskKind.phoneRecording),
+        isEmpty,
+      );
+      expect(
+        await File('${root.path}/$longId/capturing.m4a').exists(),
+        isFalse,
+      );
+      final state =
+          jsonDecode(
+                await File('${root.path}/$longId/state.json').readAsString(),
+              )
+              as Map;
+      expect(state['phase'], 'finished');
+      expect(library.byId(longId), isNotNull);
+    },
+  );
+
+  testWidgets(
+    'header navigation pops back to detail and discarding under a popup closes detail',
+    (tester) async {
+      final root = Directory.systemTemp.createTempSync('qr_phone_nav_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      final settings = RecordingSettings(_FakeChatStore());
+      final backend = _FakeClipBackend();
+      final library = QuickRecordingLibrary(root);
+      final recorder = QuickRecordingPhoneRecorder(
+        backend: backend,
+        clipDuration: const Duration(seconds: 25),
+        now: () => DateTime(2026, 12, 10),
+      );
+      addTearDown(() {
+        recorder.dispose();
+        library.dispose();
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.runAsync(() => library.refresh());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) => AppTaskHeader(child: child!),
+          home: QuickRecordingsScreen(
+            summaryAccess: () async => true,
+            library: library,
+            recordingSettings: settings,
+            phoneRecorder: recorder,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(T('i18n.quick_phone_record_start')));
+      for (var i = 0; i < 40 && (!recorder.isActive || library.recordings.isEmpty); i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
+
+      // Open action sheet above detail, then tap the header bar to pop back.
+      await tester.tap(find.byTooltip(T('i18n.quick_more_actions')));
+      await tester.pumpAndSettle();
+      expect(find.text(T('i18n.quick_recording_delete')), findsOneWidget);
+      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')));
+      await tester.pumpAndSettle();
+      expect(find.text(T('i18n.quick_recording_delete')), findsNothing);
+      expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
+
+      // Open action sheet above detail, then finish (<5s discard) via header bar.
+      await tester.tap(find.byTooltip(T('i18n.quick_more_actions')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CupertinoButton, T('i18n.quick_phone_record_finish')));
+      for (var i = 0; i < 40 && (recorder.isActive || library.recordings.isNotEmpty); i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pumpAndSettle();
+      // Dismiss the action sheet; detail route behind it was already removed.
+      await tester.tap(find.text(T('i18n.cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byType(QuickRecordingDetailScreen), findsNothing);
+      expect(find.byType(QuickRecordingsScreen), findsOneWidget);
 
       debugDefaultTargetPlatformOverride = null;
     },
