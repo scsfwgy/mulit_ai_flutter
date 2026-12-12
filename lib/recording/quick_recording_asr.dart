@@ -43,7 +43,7 @@ class RecordingTextVersion {
   String get label =>
       displayName ??
       T(switch (this) {
-    local => 'SenseVoiceSmall',
+        local => 'SenseVoiceSmall',
         qwen => 'i18n.quick_version_qwen',
         corrected => 'i18n.quick_version_corrected',
         _ => 'i18n.quick_version_cloud',

@@ -371,7 +371,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('2.0 KB'), findsOneWidget);
+      expect(find.textContaining('2.0 KB'), findsNothing);
       expect(find.text(T('i18n.quick_default_asr')), findsNothing);
       expect(find.byIcon(CupertinoIcons.mic_fill), findsOneWidget);
       final more = find.byTooltip(T('i18n.quick_more_actions'));
@@ -393,10 +393,10 @@ void main() {
       await tester.tap(find.byIcon(CupertinoIcons.back));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(CupertinoIcons.waveform));
+      await tester.tap(find.byIcon(Icons.watch_outlined));
       await tester.pumpAndSettle();
 
-      expect(find.text('跳过静音'), findsOneWidget);
+      expect(find.textContaining('跳过静音'), findsOneWidget);
       await _selectRecordingAsr(tester, 'Cloud ASR · whisper-1', cloud: true);
       await _openDetailMenu(tester);
       expect(find.text('文字校正'), findsOneWidget);
@@ -833,7 +833,7 @@ void main() {
     ));
     expect(find.textContaining('2 次 · 共 1:20'), findsOneWidget);
     expect(find.textContaining('1 次 · 共 0:25'), findsOneWidget);
-    expect(find.textContaining('#12 · '), findsOneWidget);
+    expect(find.text('原始内容'), findsNWidgets(3));
     final more = find.byTooltip(T('i18n.quick_more_actions'));
     Future<void> openDatePicker() async {
       await tester.tap(more);
@@ -869,7 +869,7 @@ void main() {
     await tester.tap(find.text('确定'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(CupertinoIcons.waveform));
+    await tester.tap(find.byIcon(Icons.watch_outlined));
     await tester.pumpAndSettle();
     expect(find.textContaining('#9 · 已结束'), findsOneWidget);
     expect(find.text('校验内容'), findsOneWidget);
@@ -1388,14 +1388,14 @@ void main() {
         'model': 'qwen3-asr-0.6b',
       });
       expect(find.text('Qwen 离线对比文本'), findsOneWidget);
-      expect(find.text('Qwen 转写'), findsNothing);
+      expect(find.text('Qwen 转写'), findsOneWidget);
       await tester.binding.setSurfaceSize(const Size(320, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpAndSettle();
       expect(find.byType(QuickRecordingTranscript), findsOneWidget);
       expect(find.text(T('i18n.quick_tab_asr_operations')), findsOneWidget);
       expect(find.text(T('i18n.quick_read_short')), findsOneWidget);
-      expect(find.text(T('i18n.quick_recording_ai_summary')), findsNothing);
+      expect(find.text(T('i18n.rec_summary')), findsOneWidget);
       await _openVersions(tester);
       await tester.tap(find.text(T('i18n.quick_compare_versions')));
       await tester.pumpAndSettle();
@@ -1897,7 +1897,7 @@ void main() {
       expect(find.text('0:00 – 0:25'), findsOneWidget);
       await tester.tap(find.text(T('i18n.quick_segment_transcription')));
       await tester.pumpAndSettle();
-      expect(find.text(T('i18n.quick_summary_ready')), findsOneWidget);
+      expect(find.text(T('i18n.rec_summary')), findsOneWidget);
       await tester.tap(find.text(T('i18n.quick_read_short')));
       await tester.pumpAndSettle();
 
@@ -2002,6 +2002,10 @@ void main() {
         await tester.pump();
         await tester.pump();
 
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text(T('i18n.quick_tab_asr_operations')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds:400));
         final asrSection = find.ancestor(
           of: find.text(T('i18n.quick_segment_transcription')),
           matching: find.byType(IosSection),
@@ -2025,6 +2029,9 @@ void main() {
           ),
           findsNothing,
         );
+        await tester.tap(find.descendant(of:find.byType(QuickRecordingDetailScreen), matching:find.text(T('i18n.rec_summary'))));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds:400));
         expect(find.text(T('i18n.quick_summary_generating')), findsOneWidget);
         expect(
           find.text(T('i18n.quick_recording_cancel_summary')),

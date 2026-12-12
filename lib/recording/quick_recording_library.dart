@@ -16,6 +16,8 @@ import 'package:mulit_ai_flutter/recording/quick_recording_asr.dart';
 import 'package:mulit_ai_flutter/voice/system_voice.dart';
 import 'package:mulit_ai_flutter/voice/voice_selection.dart';
 
+import 'package:mulit_ai_flutter/recording/recording_notes.dart';
+export 'package:mulit_ai_flutter/recording/recording_notes.dart';
 export 'package:mulit_ai_flutter/recording/quick_recording_asr.dart';
 
 enum RecordingSpeakerModel {
@@ -181,6 +183,7 @@ class QuickRecordingPart {
     this.activity,
     this.localSpeakers,
     this.qwenSpeakers,
+    this.notes = const RecordingNotes(),
   });
 
   final int index;
@@ -198,6 +201,40 @@ class QuickRecordingPart {
   final List<RecordingActivity>? activity;
   final List<RecordingSpeakerTurn>? localSpeakers;
   final List<RecordingSpeakerTurn>? qwenSpeakers;
+  final RecordingNotes notes;
+
+  List<RecordingSpeakerTurn> turns(RecordingTextVersion version) =>
+      switch (version) {
+        RecordingTextVersion.local => localSpeakers ?? const [],
+        RecordingTextVersion.qwen => qwenSpeakers ?? const [],
+        _ => const [],
+      };
+
+  String editKey(RecordingTextVersion version, int start, String raw) =>
+      RecordingNotes.editKey(version.name, index, start, raw);
+
+  String turnText(RecordingTextVersion version, RecordingSpeakerTurn turn) =>
+      notes.edited(editKey(version, turn.startMs, turn.text), turn.text);
+
+  String? text(RecordingTextVersion version, {bool useLocalFallback = true}) {
+    final speech = turns(version);
+    if (speech.isNotEmpty) {
+      return [
+        for (final turn in mergeConsecutiveSpeakerTurns([
+          for (final t in speech)
+            RecordingSpeakerTurn(t.startMs, t.speakers, turnText(version, t)),
+        ]))
+          F('i18n.quick_speaker_line', [
+            notes.speakers(turn.speakers),
+            turn.text,
+          ]),
+      ].join('\n');
+    }
+    final raw = original(version, useLocalFallback: useLocalFallback);
+    return raw == null
+        ? null
+        : notes.edited(editKey(version, offsetMs, raw), raw);
+  }
 
   bool get hasAudio => audioBytes > 0;
   int get endMs => offsetMs + durationMs;
@@ -238,24 +275,26 @@ class QuickRecordingPart {
     );
   }
 
-  String? text(RecordingTextVersion version, {bool useLocalFallback = true}) =>
-      switch (version) {
-        RecordingTextVersion.local =>
-          (localSpeakers != null && localSpeakers!.isNotEmpty)
-              ? formatSpeakerTurnsText(localSpeakers!)
-              : transcript,
-        RecordingTextVersion.qwen =>
-          (qwenSpeakers != null && qwenSpeakers!.isNotEmpty)
-              ? formatSpeakerTurnsText(qwenSpeakers!)
-              : qwen,
-        RecordingTextVersion.corrected =>
-          corrected ??
-              (useLocalFallback
-                  ? text(RecordingTextVersion.local, useLocalFallback: false)
-                  : null),
-        RecordingTextVersion.cloud => cloud,
-        _ => cloudEditions[version]?.text,
-      };
+  String? original(
+    RecordingTextVersion version, {
+    bool useLocalFallback = true,
+  }) => switch (version) {
+    RecordingTextVersion.local =>
+      (localSpeakers != null && localSpeakers!.isNotEmpty)
+          ? formatSpeakerTurnsText(localSpeakers!)
+          : transcript,
+    RecordingTextVersion.qwen =>
+      (qwenSpeakers != null && qwenSpeakers!.isNotEmpty)
+          ? formatSpeakerTurnsText(qwenSpeakers!)
+          : qwen,
+    RecordingTextVersion.corrected =>
+      corrected ??
+          (useLocalFallback
+              ? text(RecordingTextVersion.local, useLocalFallback: false)
+              : null),
+    RecordingTextVersion.cloud => cloud,
+    _ => cloudEditions[version]?.text,
+  };
 
   bool failedFor(RecordingTextVersion version) =>
       version == RecordingTextVersion.cloud
@@ -266,6 +305,10 @@ class QuickRecordingPart {
       text(version, useLocalFallback: false)?.trim().isNotEmpty ?? false;
 
   String? textForSummary(RecordingTextVersion version) {
+    final corrected = text(
+      RecordingTextVersion.corrected,
+      useLocalFallback: false,
+    );
     final localText = text(RecordingTextVersion.local, useLocalFallback: false);
     final qwenText = text(RecordingTextVersion.qwen, useLocalFallback: false);
     return switch (version) {
@@ -291,6 +334,7 @@ class QuickRecordingPart {
     String? text,
     List<RecordingActivity> spans,
   ) => QuickRecordingPart(
+    notes: notes,
     index: index,
     offsetMs: offsetMs,
     durationMs: durationMs,
@@ -312,6 +356,7 @@ class QuickRecordingPart {
     List<RecordingSpeakerTurn>? qwenSpeakers,
     String? qwen,
   }) => QuickRecordingPart(
+    notes: notes,
     index: index,
     offsetMs: offsetMs,
     durationMs: durationMs,
@@ -337,6 +382,9 @@ class QuickRecording {
     required this.expectedCount,
     required this.parts,
     this.number,
+    this.fromPhone = false,
+    this.notes = const RecordingNotes(),
+    this.resumeMs = 0,
     this.automaticAsr = RecordingTextVersion.local,
     this.asrOverride,
     this.summary,
@@ -349,6 +397,54 @@ class QuickRecording {
   final int expectedCount;
   final List<QuickRecordingPart> parts;
   final int? number;
+  final bool fromPhone;
+  final RecordingNotes notes;
+  final int resumeMs;
+
+  String get preview {
+    final versions = {preferredAsr, ...transcriptVersions};
+    for (final part in parts) {
+      for (final v in versions) {
+        final line = part.text(v, useLocalFallback: false)?.trim();
+        if (line != null && line.isNotEmpty) {
+          return line.replaceAll(RegExp(r'\s+'), ' ');
+        }
+      }
+    }
+    return '';
+  }
+
+  String get displayTitle {
+    if (notes.title != null) return notes.title!;
+    final headline = summary?.text
+        .replaceAll(RegExp(r'[#*_>]'), '')
+        .trim()
+        .split('\n')
+        .first;
+    final line = headline?.isNotEmpty == true
+        ? headline!
+        : preview.split(RegExp(r'[。！？.!?]')).first;
+    return String.fromCharCodes(line.runes.take(48));
+  }
+
+  bool matches(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty ||
+        displayTitle.toLowerCase().contains(q) ||
+        (summary?.text.toLowerCase().contains(q) ?? false) ||
+        notes.marks.values.any((m) => m.toLowerCase().contains(q))) {
+      return true;
+    }
+    final versions = transcriptVersions;
+    return parts.any(
+      (p) => versions.any(
+        (v) =>
+            p.text(v, useLocalFallback: false)?.toLowerCase().contains(q) ??
+            false,
+      ),
+    );
+  }
+
   final RecordingTextVersion automaticAsr;
   final RecordingTextVersion? asrOverride;
   final QuickRecordingSummary? summary;
@@ -476,6 +572,9 @@ class QuickRecording {
     expectedCount: expectedCount,
     parts: parts,
     number: number,
+    fromPhone: fromPhone,
+    notes: notes,
+    resumeMs: resumeMs,
     automaticAsr: automaticAsr,
     asrOverride: asrOverride,
     summary: summary,
@@ -490,6 +589,9 @@ class QuickRecording {
         expectedCount: expectedCount,
         parts: parts,
         number: number,
+        fromPhone: fromPhone,
+        notes: notes,
+        resumeMs: resumeMs,
         automaticAsr: automaticAsr,
         asrOverride: choice,
         summary: summary,
@@ -506,6 +608,9 @@ class QuickRecording {
     phase: phase,
     expectedCount: expectedCount,
     number: number,
+    fromPhone: fromPhone,
+    notes: notes,
+    resumeMs: resumeMs,
     automaticAsr: automaticAsr,
     asrOverride: asrOverride,
     summary: summary,
@@ -523,6 +628,9 @@ class QuickRecording {
         phase: phase,
         expectedCount: expectedCount,
         number: number,
+        fromPhone: fromPhone,
+        notes: notes,
+        resumeMs: resumeMs,
         automaticAsr: automaticAsr,
         asrOverride: asrOverride,
         summary: summary,
@@ -541,6 +649,9 @@ class QuickRecording {
     phase: phase,
     expectedCount: expectedCount,
     number: number,
+    fromPhone: fromPhone,
+    notes: notes,
+    resumeMs: resumeMs,
     automaticAsr: automaticAsr,
     asrOverride: asrOverride,
     summary: summary,
@@ -771,6 +882,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
           recordings = loaded.reversed.toList();
           final activeIds = {for (final item in recordings) item.id};
           _waveforms.removeWhere((key, _) => !activeIds.contains(key.$1));
+          _positions.removeWhere((id, _) => !activeIds.contains(id));
           loadFailed = false;
         } on FileSystemException {
           loadFailed = true;
@@ -848,6 +960,11 @@ class QuickRecordingLibrary extends ChangeNotifier {
         .where((entry) => entry is File)
         .cast<File>()
         .toList();
+    final notes = RecordingNotes.read(
+      files.any((f) => p.basename(f.path) == 'notes.json')
+          ? await _readJson(File(p.join(folder.path, 'notes.json')))
+          : null,
+    );
     final cloudEditions = await _readCloudEditions(files);
     for (final entry in files) {
       if (!p.basename(entry.path).startsWith('part-') ||
@@ -880,6 +997,7 @@ class QuickRecordingLibrary extends ChangeNotifier {
         createdAt ??= creation;
         parts.add(
           QuickRecordingPart(
+            notes: notes,
             index: index,
             offsetMs: (start - creation).clamp(0, 1 << 52),
             durationMs: duration,
@@ -956,6 +1074,15 @@ class QuickRecordingLibrary extends ChangeNotifier {
       phase: phase,
       expectedCount: expected is int && expected > minimum ? expected : minimum,
       parts: parts,
+      fromPhone: state?['source'] == 'phone',
+      notes: notes,
+      resumeMs: !files.any((f) => p.basename(f.path) == 'position.txt')
+          ? 0
+          : int.tryParse(
+                  await _readText(File(p.join(folder.path, 'position.txt'))) ??
+                      '',
+                ) ??
+                0,
       number: await _readNumber(File(p.join(folder.path, _numberFileName))),
       automaticAsr: automaticAsr,
       asrOverride: asrOverride?.isAsrModel == true ? asrOverride : null,
@@ -1454,6 +1581,40 @@ class QuickRecordingLibrary extends ChangeNotifier {
       }
     }
     await refresh();
+  }
+
+  Future<void> _edits = Future.value();
+
+  Future<void> updateNote(String id, String key, String? value) {
+    return _edits = _edits.catchError((Object _) {}).then((_) async {
+      if (!_idPattern.hasMatch(id)) return;
+      final root = await _resolveRoot();
+      final data =
+          await _readJson(File(p.join(root.path, id, 'notes.json'))) ??
+          <String, dynamic>{};
+      if (value == null) {
+        data.remove(key);
+      } else {
+        data[key] = value;
+      }
+      if (!await _save(id, 'notes.json', jsonEncode(data))) {
+        throw const FileSystemException('Recording no longer available');
+      }
+      await refresh();
+    });
+  }
+
+  final _positions = <String, int>{};
+  int position(QuickRecording item) => _positions[item.id] ?? item.resumeMs;
+  Future<void> savePosition(String id, int ms) {
+    _positions[id] = ms;
+    return _edits = _edits.catchError((Object _) {}).then((_) async {
+      try {
+        await _save(id, 'position.txt', ms.toString());
+      } on FileSystemException {
+        /* Best effort. */
+      }
+    });
   }
 
   Future<void> saveSummary(String id, QuickRecordingSummary summary) async {

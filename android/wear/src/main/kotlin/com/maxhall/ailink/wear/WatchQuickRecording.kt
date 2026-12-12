@@ -217,6 +217,12 @@ class WatchQuickRecording(
 
     @Volatile var state: WatchQuickRecordingState? = null
         private set
+    @Volatile var level = 0f
+        private set
+    @Volatile var discarded = false
+        private set
+    @Volatile var saved = false
+        private set
     @Volatile var storageError = false
         private set
 
@@ -303,6 +309,9 @@ class WatchQuickRecording(
             }
             audio.startRecording()
             audioRecord = audio
+            discarded = false
+            saved = false
+            level = 0f
             capturing = true
             startedAtMs = System.currentTimeMillis()
             val thread = Thread({
@@ -312,6 +321,12 @@ class WatchQuickRecording(
                     while (capturing) {
                         val read = audio.read(chunk, 0, chunk.size)
                         if (read > 0) {
+                            var peak = 0
+                            for (i in 1 until read step 16) {
+                                val pcm = (chunk[i].toInt() shl 8) or (chunk[i - 1].toInt() and 255)
+                                peak = maxOf(peak, kotlin.math.abs(pcm))
+                            }
+                            level = kotlin.math.sqrt(peak / 16384f).coerceAtMost(1f)
                             writer.writePcm(chunk, read)
                         } else if (read < 0) {
                             failed = true
@@ -371,6 +386,8 @@ class WatchQuickRecording(
                 save(current, WatchQuickRecordingState.Phase.FINISHED)
             }
             synchronized(stateLock) {
+                discarded = current.isBelowSyncMinimum
+                saved = !discarded
                 state = null
                 elapsedBeforeStartMs = 0L
                 startedAtMs = 0L

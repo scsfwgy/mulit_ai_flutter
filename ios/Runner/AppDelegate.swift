@@ -7,6 +7,7 @@ import UMAPM
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var recordingMedia: RecordingMedia?
   private var agentBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
   private func beginAgentBackground() {
@@ -55,6 +56,7 @@ import UMAPM
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    recordingMedia = RecordingMedia(engineBridge.applicationRegistrar.messenger())
     FlutterMethodChannel(
       name: "between_models/diagnostics",
       binaryMessenger: engineBridge.applicationRegistrar.messenger()

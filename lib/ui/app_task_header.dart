@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:mulit_ai_flutter/core/app_tasks.dart';
+import 'package:mulit_ai_flutter/recording/recording_capture.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/ui/ios_style.dart';
 
@@ -25,7 +26,7 @@ class _AppTaskHeaderState extends State<AppTaskHeader> {
       child: widget.child,
       builder: (context, child) {
         final recordings = tasks.active.where(
-          (task) => task.kind == AppTaskKind.phoneRecording,
+          (task) => task.kind == AppTaskKind.phoneRecording && !task.focused,
         );
         final active = tasks.active
             .where((task) => task.kind != AppTaskKind.phoneRecording)
@@ -152,7 +153,16 @@ class _TaskRow extends StatelessWidget {
       );
       return Row(
         children: [
-          Icon(CupertinoIcons.mic_fill, size: 16, color: IosColors.destructive),
+          SizedBox(
+            width: 30,
+            child: RecordingMeter(
+              samples: task.meter ?? () => const Stream.empty(),
+              height: 22,
+              live:
+                  task.actions.firstOrNull?.labelKey ==
+                  'i18n.quick_phone_record_pause',
+            ),
+          ),
           const SizedBox(width: 7),
           Expanded(
             child: task.onOpen == null

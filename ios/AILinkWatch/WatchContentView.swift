@@ -6,6 +6,11 @@ struct WatchContentView: View {
   @ObservedObject private var purchases = ApplePurchaseStore.shared
   @Environment(\.scenePhase) private var scenePhase
   @State private var page = 0
+  @State private var quickOrigin = 0
+  @State private var savedAt: Date?
+  @State private var finalSamples: [Float] = []
+  @Environment(\.isLuminanceReduced) private var dimmed
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("watchGestureGuideSeen") private var guideSeen = false
   @AppStorage("watchSimpleRecording") private var simpleRecording = false
   @GestureState private var holdingChat = false
@@ -28,6 +33,13 @@ struct WatchContentView: View {
       else if !guideSeen { introduction }
     }
     .safeAreaInset(edge: .top, spacing: 4) {
+      if page == 0 && guideSeen && !session.recording && !session.busy &&
+          (session.quickRecording.state != nil || (session.turns.isEmpty && session.answer.isEmpty && session.transcript.isEmpty)) {
+        Button { quickOrigin = 0; page = 2 } label: {
+          Label(label("随手录音", "Quick Recording"), systemImage: "record.circle.fill")
+            .font(.caption).foregroundStyle(.red).frame(minHeight: 32)
+        }.buttonStyle(.plain)
+      }
       if page == 0 && guideSeen && (session.processingLabel != nil || session.loadingAudio || session.playing) {
         speechIndicator.frame(height: 26).allowsHitTesting(false)
       }
@@ -42,6 +54,7 @@ struct WatchContentView: View {
         session.refreshPhoneSettings()
         session.refreshPurchases()
         session.quickRecording.returnedToForeground()
+        if session.quickRecording.isRecording { page = 2 }
         Task { await purchases.refresh() }
       }
       else { session.cancelRecording() }
@@ -56,6 +69,10 @@ struct WatchContentView: View {
     .onAppear {
       session.refreshPhoneSettings()
       session.quickRecording.publishShortcut()
+      if session.quickRecording.state != nil { page = 2 }
+      #if DEBUG && targetEnvironment(simulator)
+      if ProcessInfo.processInfo.environment["AILINK_RECORDINGS"] == "1" { page = 2 }
+      #endif
     }
     .alert(label("清除手表数据？", "Clear watch data?"), isPresented: $confirmClear) {
       Button(label("清除", "Clear"), role: .destructive) { session.clearLocalData() }
@@ -88,7 +105,26 @@ struct WatchContentView: View {
   private var quickRecordingScreen: some View {
     let quick = session.quickRecording
     return Group {
-      if quick.animatingStart {
+      if let savedAt {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || dimmed)) { frame in
+          let t = reduceMotion || dimmed ? 1.0 : min(1, max(0, frame.date.timeIntervalSince(savedAt) / 0.38))
+          VStack(spacing: 10) {
+            ZStack {
+              HStack(spacing: 2) {
+                ForEach(0..<finalSamples.count, id: \.self) { i in
+                  Capsule().fill(.red).frame(width: 2, height: 2 + CGFloat(finalSamples[i]) * 22)
+                }
+              }.scaleEffect(x: 1 - t, y: 1 - t).opacity(1 - t)
+              Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                .font(.system(size: 46)).scaleEffect(1 - pow(1 - t, 3)).opacity(t)
+            }.frame(height: 52)
+            Text(label("录音已保存", "Recording saved")).font(.caption)
+          }
+        }.task {
+          try? await Task.sleep(for: .milliseconds(790))
+          self.savedAt = nil
+        }.onDisappear { self.savedAt = nil }
+      } else if quick.animatingStart {
         if scenePhase == .active {
           QuickRecordingLaunch(title: label("正在开启录音", "Starting recording")) {
             quick.finishStartAnimation()
@@ -110,48 +146,85 @@ struct WatchContentView: View {
 
   private var quickRecordingPage: some View {
     let quick = session.quickRecording
-    return ScrollView {
-      VStack(spacing: quick.state == nil ? 9 : 5) {
-        Text(label("随手录音", "Quick Recording")).font(.headline)
-        if quick.state != nil {
-          VStack(spacing: 3) {
-            TimelineView(.periodic(from: .now, by: 1)) { timeline in
-              let seconds = quick.elapsed(at: timeline.date)
-              Text("\(seconds / 60):\(String(format: "%02d", seconds % 60))")
-                .font(.title2).monospacedDigit()
-                .foregroundStyle(quick.isRecording ? .red : .primary)
-                .accessibilityLabel(label("已录时长", "Recorded duration"))
-            }
-            Text(quick.isRecording ? label("正在录音", "Recording")
-                 : quick.state?.phase == .interrupted ? label("已中断", "Interrupted")
-                 : label("已暂停", "Paused"))
-              .font(.caption2)
+    let live = quick.isRecording
+    let active = quick.state != nil
+    let status = quick.storageError ? label("请检查存储空间", "Check storage")
+      : quick.permissionDenied ? label("请允许麦克风权限", "Allow mic access")
+      : quick.requesting ? label("等待授权", "Waiting for access")
+      : live ? label("录音中", "Recording")
+      : quick.state?.phase == .interrupted ? label("已中断", "Interrupted")
+      : active ? label("已暂停", "Paused") : label("随手录音", "Quick Recording")
+    return GeometryReader { geo in
+      let compact = geo.size.height < 165
+      let size: CGFloat = compact ? 44 : 52
+      VStack(spacing: 0) {
+        HStack(spacing: 2) {
+          Button { page = quickOrigin } label: {
+            Image(systemName: "chevron.left").frame(width: 32, height: 32)
+          }.buttonStyle(.plain).accessibilityLabel(label("返回", "Back"))
+          Text(status).font(.system(size: compact ? 14 : 16, weight: .semibold))
+            .foregroundStyle(live ? Color.red : active || quick.storageError || quick.permissionDenied ? .orange : .white)
+            .lineLimit(1).minimumScaleFactor(0.65).frame(maxWidth: .infinity)
+          Color.clear.frame(width: 32, height: 1)
+        }
+        Spacer(minLength: 0)
+        if active {
+          TimelineView(.periodic(from: .now, by: dimmed ? 60 : 1)) { time in
+            let seconds = quick.elapsed(at: time.date)
+            Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
+              .font(.system(size: compact ? 31 : 38, weight: .medium, design: .rounded))
+              .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
           }
+          TimelineView(.animation(minimumInterval: 0.075, paused: !live || dimmed || reduceMotion)) { _ in
+            let samples = live && !dimmed && !reduceMotion ? quick.samples : []
+            HStack(spacing: 2) {
+              ForEach(0..<33, id: \.self) { index in
+                Capsule().frame(height: 2 + (samples.isEmpty ? 0 : CGFloat(samples[index]) * (compact ? 14 : 23)))
+              }
+            }.foregroundStyle(live ? Color.red : .gray)
+          }.frame(height: compact ? 17 : 27).padding(.horizontal, 18).accessibilityHidden(true)
+          Spacer(minLength: 0)
+          HStack(spacing: 22) {
+            Button { session.toggleQuickRecording() } label: {
+              Image(systemName: live ? "pause.fill" : "play.fill")
+                .frame(width: size, height: size)
+                .background(live ? Color(white: 0.2) : .green, in: Circle())
+            }.buttonStyle(.plain).accessibilityLabel(live ? label("暂停", "Pause") : label("继续", "Resume"))
+            HoldToFinish(size: size, title: label("按住结束", "Hold to finish")) {
+              finalSamples = quick.samples
+              quick.finish()
+              if quick.outcome == .pending || quick.outcome == .received { savedAt = .now }
+            }
+          }.disabled(quick.requesting || session.recording)
+          TimelineView(.periodic(from: .now, by: dimmed ? 60 : 1)) { time in
+            Text(quick.elapsed(at: time.date) < 5 ? label("不足 5 秒不保存", "5s minimum")
+                 : label("按住方块结束", "Hold square to finish"))
+              .font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 3)
+          }
+        } else {
+          Button { session.toggleQuickRecording() } label: {
+            TimelineView(.animation(minimumInterval: 0.05, paused: dimmed || reduceMotion)) { time in
+              let pulse = dimmed || reduceMotion ? 0 : sin(time.date.timeIntervalSinceReferenceDate * 2.7)
+              Circle().fill(Color.red.gradient).padding(7)
+                .overlay(Circle().stroke(.white.opacity(0.75), lineWidth: 2))
+                .shadow(color: .red.opacity(0.38 + pulse * 0.2), radius: 8 + pulse * 3)
+            }.frame(width: compact ? 64 : 78, height: compact ? 64 : 78)
+          }.buttonStyle(.plain).disabled(session.recording || quick.requesting)
+            .accessibilityLabel(label("开始录音", "Start recording"))
+          Spacer(minLength: 0)
+          Group {
+            switch quick.outcome {
+            case .discarded: Text(label("不足 5 秒，未保存", "Under 5s · Discarded"))
+            case .pending: Label(label("已保存 · 待同步", "Saved · Pending"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .received: Label(label("音频已同步", "Audio synced"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case nil: Text(label("点击录音", "Tap to record"))
+            }
+          }.font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
         }
-        if quick.requesting {
-          ProgressView(label("等待麦克风授权", "Waiting for microphone access")).font(.caption2)
-        } else if quick.permissionDenied {
-          Text(label("请允许手表使用麦克风", "Allow microphone access on your watch"))
-            .font(.caption2).foregroundStyle(.orange)
-        } else if quick.storageError {
-          Text(label("录音中断，请检查手表可用空间", "Recording interrupted. Check watch storage."))
-            .font(.caption2).foregroundStyle(.orange)
-        }
-        Button { session.toggleQuickRecording() } label: {
-          Label(quick.isRecording ? label("暂停", "Pause")
-                  : quick.state == nil ? label("开始录音", "Start recording") : label("继续录音", "Resume"),
-                systemImage: quick.isRecording ? "pause.circle.fill" : "record.circle")
-        }
-        .tint(quick.isRecording ? .red : accent)
-        .disabled(session.recording || quick.requesting)
-        if quick.state != nil {
-          Button(label("结束录音", "Finish recording")) { quick.finish() }
-            .disabled(quick.requesting)
-        }
-        Button(label("返回设置", "Back to settings")) { page = 1 }
-          .buttonStyle(.plain).font(.caption2).foregroundStyle(.secondary)
-      }.frame(maxWidth: .infinity)
-    }
+      }.frame(width: geo.size.width, height: geo.size.height)
+    }.contentShape(Rectangle()).simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+      if drag.translation.width > 46 && drag.translation.width > abs(drag.translation.height) * 2 { page = quickOrigin }
+    })
   }
 
   private var introduction: some View {
@@ -276,7 +349,7 @@ struct WatchContentView: View {
         }
         Text(session.connectionLabel).font(.system(size: 12)).foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
-        Button { page = 2 } label: {
+        Button { quickOrigin = 1; page = 2 } label: {
           Label(label("随手录音", "Quick Recording"), systemImage: "record.circle")
         }
         Button(label("开启新话题", "Start new topic")) {
@@ -617,5 +690,31 @@ private struct QuickRecordingLaunch: View {
       guard !Task.isCancelled else { return }
       onFinished()
     }
+  }
+}
+
+private struct HoldToFinish: View {
+  let size: CGFloat
+  let title: String
+  let finish: () -> Void
+  @GestureState private var down = false
+  @State private var start = Date()
+  var body: some View {
+    Image(systemName: "stop.fill").frame(width: size, height: size)
+      .background(Color.red, in: Circle())
+      .overlay {
+        if down {
+          TimelineView(.animation) { time in
+            Circle().trim(from: 0, to: min(1, max(0, time.date.timeIntervalSince(start) / 0.65)))
+              .stroke(.white, lineWidth: 3).rotationEffect(.degrees(-90))
+          }
+        }
+      }.contentShape(Circle())
+      .gesture(LongPressGesture(minimumDuration: 0.65, maximumDistance: 16)
+        .updating($down) { pressed, state, _ in state = pressed }
+        .onEnded { _ in finish() })
+      .onChange(of: down) { _, pressed in if pressed { start = Date() } }
+      .accessibilityLabel(title).accessibilityAddTraits(.isButton)
+      .accessibilityAction { finish() }
   }
 }

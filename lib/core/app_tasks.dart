@@ -50,6 +50,14 @@ class AppTask {
   double? _fraction;
   String Function()? _status;
   bool _cancelling = false;
+  Stream<double> Function()? meter;
+  bool _focused = false;
+  bool get focused => _focused;
+  set focused(bool value) {
+    if (_focused == value) return;
+    _focused = value;
+    _owner._changed();
+  }
 
   String get label => _label?.call() ?? T(kind.labelKey);
   double? get fraction => _fraction;

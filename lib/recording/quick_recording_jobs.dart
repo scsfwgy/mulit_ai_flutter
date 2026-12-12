@@ -54,6 +54,7 @@ class QuickRecordingJobs extends ChangeNotifier {
   }
 
   Future<void> summarize({
+    String instructions = "",
     required QuickRecording recording,
     required RecordingTextVersion version,
     required List<QuickRecordingPart> parts,
@@ -68,14 +69,19 @@ class QuickRecordingJobs extends ChangeNotifier {
     work: (job) async {
       final start = parts.first.offsetMs;
       final end = parts.last.endMs;
+      final marks = recording.notes.marks.keys;
       final transcript = parts
           .map(
             (part) =>
-                '[${formatRecordingDuration(part.offsetMs)}] ${part.textForSummary(version)!.trim()}',
+                '${marks.any((t) => t >= part.offsetMs && t < part.endMs) ? '★ ' : ''}[${formatRecordingDuration(part.offsetMs)}] ${part.textForSummary(version)!.trim()}',
           )
           .join('\n');
       final text = await summarizeQuickRecording(
         transcript: transcript,
+        instructions: [
+          instructions,
+          if (marks.isNotEmpty) T("i18n.rec_priority"),
+        ].join("\n").trim(),
         provider: provider,
         model: model,
         apiKey: apiKey,

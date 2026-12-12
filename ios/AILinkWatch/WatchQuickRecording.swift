@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import WatchConnectivity
 import WidgetKit
+import WatchKit
 
 /// One capture tap feeds consecutive files, so rotating files keeps the microphone open.
 private final class QuickRecordingWriter {
@@ -12,6 +13,29 @@ private final class QuickRecordingWriter {
   private let format: AVAudioFormat
   private let onPart: (Int, Int) -> Void
   private let onFailure: () -> Void
+  private let meterLock = NSLock()
+  private var levels = Array(repeating: Float.zero, count: 33)
+  private var meterFrames = 0
+  private var peak: Float = 0
+
+  func samples() -> [Float] { meterLock.withLock { levels } }
+
+  private func meter(_ buffer: AVAudioPCMBuffer) {
+    guard let data = buffer.floatChannelData?[0] else { return }
+    for i in stride(from: 0, to: Int(buffer.frameLength), by: 8) {
+      peak = max(peak, abs(data[i]))
+    }
+    meterFrames += Int(buffer.frameLength)
+    guard meterFrames >= Int(format.sampleRate / 14) else { return }
+    let value = min(1, sqrt(peak * 2))
+    meterLock.withLock {
+      levels.removeFirst()
+      levels.append(value)
+    }
+    meterFrames = 0
+    peak = 0
+  }
+
   private var file: AVAudioFile?
   private var frames: AVAudioFramePosition = 0
   private var recordedMs: Int
@@ -65,6 +89,7 @@ private final class QuickRecordingWriter {
           ], commonFormat: self.format.commonFormat, interleaved: self.format.isInterleaved)
         }
         try self.file?.write(from: copy)
+        self.meter(copy)
         self.frames += AVAudioFramePosition(copy.frameLength)
         if self.frames >= AVAudioFramePosition(self.format.sampleRate * 25) {
           try self.seal()
@@ -132,6 +157,11 @@ final class WatchQuickRecording: ObservableObject {
   private var retry: Task<Void, Never>?
   private var lastSentStates: [String: Int] = [:]
 
+  enum Outcome { case discarded, pending, received }
+  @Published private(set) var outcome: Outcome?
+  private var finishedID: String?
+  var samples: [Float] { writer?.samples() ?? [] }
+
   var requesting: Bool {
     if case .requesting = startup { return true }
     return false
@@ -183,8 +213,10 @@ final class WatchQuickRecording: ObservableObject {
   }
 
   func toggle() {
-    if isRecording { pause(); return }
+    if isRecording { pause(); WKInterfaceDevice.current().play(.click); return }
     guard !ownsMicrophone else { return }
+    outcome = nil
+    finishedID = nil
     storageError = false
     permissionDenied = false
     switch AVAudioApplication.shared.recordPermission {
@@ -277,6 +309,7 @@ final class WatchQuickRecording: ObservableObject {
       self.writer = writer
       engine = capture
       startedAt = Date()
+      WKInterfaceDevice.current().play(.start)
       objectWillChange.send()
     } catch {
       try? audio.setActive(false, options: .notifyOthersOnDeactivation)
@@ -318,7 +351,11 @@ final class WatchQuickRecording: ObservableObject {
         try FileManager.default.removeItem(at: QuickRecordingWire.directory(state.id))
       } else {
         try save(state, phase: .finished)
+        finishedID = state.id
       }
+      outcome = state.isBelowSyncMinimum ? .discarded :
+        (parts(in: QuickRecordingWire.directory(state.id)).isEmpty ? .received : .pending)
+      WKInterfaceDevice.current().play(state.isBelowSyncMinimum ? .notification : .success)
       self.state = nil
       elapsedBeforeStart = 0
       storageError = false
@@ -343,6 +380,8 @@ final class WatchQuickRecording: ObservableObject {
     elapsedBeforeStart = 0
     recentlySent.removeAll()
     lastSentStates.removeAll()
+    outcome = nil
+    finishedID = nil
     storageError = false
     permissionDenied = false
   }
@@ -381,6 +420,7 @@ final class WatchQuickRecording: ObservableObject {
           saved.partCount > receipt.index else { return true }
     try? FileManager.default.removeItem(at: directory.appendingPathComponent(part.audioName))
     try? FileManager.default.removeItem(at: file)
+    if receipt.id == finishedID && parts(in: directory).isEmpty { outcome = .received }
     recentlySent.removeValue(forKey: part.key)
     sync()
     return true

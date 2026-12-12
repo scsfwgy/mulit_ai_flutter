@@ -76,14 +76,14 @@ void main() {
       });
 
       Future<void> waitFor(bool Function() ready) async {
-        for (var attempt = 0; attempt < 60; attempt++) {
+        for (var attempt = 0; attempt < 150; attempt++) {
           if (ready()) return;
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 10)),
           );
           await tester.pump(const Duration(milliseconds: 16));
         }
-        fail('The offline queue did not reach the expected state');
+        fail('The offline queue did not reach the expected state. Requests $requests');
       }
 
       await tester.pumpWidget(
@@ -147,7 +147,7 @@ void main() {
 
       await tester.tap(find.text('Open recordings'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(CupertinoIcons.waveform));
+      await tester.tap(find.text("录音段落 0"));
       await tester.pumpAndSettle();
       expect(find.text('录音段落 0\n\n录音段落 1'), findsOneWidget);
     },

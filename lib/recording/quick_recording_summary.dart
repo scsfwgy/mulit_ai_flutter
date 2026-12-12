@@ -84,6 +84,7 @@ List<String> quickRecordingSummaryChunks(String transcript) {
 
 Future<String> summarizeQuickRecording({
   required String transcript,
+  String instructions = "",
   required ProviderConfig provider,
   required String model,
   required String apiKey,
@@ -96,7 +97,7 @@ Future<String> summarizeQuickRecording({
         : 'i18n.quick_recording_summary_prompt';
     Future<String> send(int budget) => _requestRecordingText(
       content: content,
-      prompt: prompt,
+      prompt: [T(prompt), if (instructions.isNotEmpty) instructions].join("\n"),
       maxTokens: budget,
       provider: provider,
       model: model,

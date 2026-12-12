@@ -1,0 +1,4 @@
+#include "../Flutter/Generated.xcconfig"
+AILINK_CODE_SIGN_STYLE = Automatic
+#include? "../../localConfig/ios-signing.local.xcconfig"
+PRODUCT_NAME = RecordingLive

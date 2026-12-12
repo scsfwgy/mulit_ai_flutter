@@ -45,6 +45,7 @@ void main() {
       await expectLater(
         summarizeQuickRecording(
           transcript: 'Recording text',
+          instructions: 'Meeting minutes, by topic.',
           provider: provider,
           model: provider.model,
           apiKey: 'local-fixture',
@@ -53,6 +54,12 @@ void main() {
         ),
         completion('Complete summary'),
       );
+      for (final request in requests) {
+        final messages = request['messages'] as List;
+        expect(messages.first['role'], 'system');
+        expect(messages.first['content'], contains('Meeting minutes, by topic.'));
+        expect(messages.last['content'], 'Recording text');
+      }
       expect(requests.map((body) => body['max_tokens']), [4096, 8192]);
       expect(requests.every((body) => body['stream'] == false), isTrue);
     },

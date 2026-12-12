@@ -48,6 +48,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        RecordingPlaybackService.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "between_models/recording_media"))
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "between_models/diagnostics")
             .setMethodCallHandler { call, result ->
                 val enabled = call.arguments as? Boolean
@@ -219,6 +220,7 @@ class MainActivity : FlutterActivity() {
         systemVoiceBridge = null
         quickRecordingInbox?.detach()
         quickRecordingInbox = null
+        RecordingPlaybackService.detach(this)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

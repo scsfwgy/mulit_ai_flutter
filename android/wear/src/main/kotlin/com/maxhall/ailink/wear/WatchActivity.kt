@@ -95,6 +95,12 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     private lateinit var speakSwitch: Switch
     private lateinit var recordingOverlay: WatchRecordingOverlay
     private lateinit var quickRecording: WatchQuickRecording
+    private var quickOrigin = 1
+    private lateinit var quickWave: View
+    private lateinit var quickHint: TextView
+    private var launchingQuick = false
+    private var quickVisible = false
+    private val quickRed = Color.rgb(255, 65, 63)
     private lateinit var quickTimer: TextView
     private lateinit var quickStatus: TextView
     private lateinit var quickAction: TextView
@@ -159,7 +165,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = OnBackInvokedCallback {
                 when (page) {
-                    3 -> showPage(1)
+                    3 -> showPage(quickOrigin)
                     1 -> showPage(0)
                     else -> finish()
                 }
@@ -193,8 +199,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         super.onRequestPermissionsResult(code, permissions, grants)
         if (code == 11) {
             if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                quickRecording.startOrResume()
-                refreshQuickRecording()
+                if (page == 3 && !quickRecording.isRecording) toggleQuickRecording()
             } else if (::quickStatus.isInitialized) {
                 quickStatus.text = watchText("请允许手表使用麦克风")
             }
@@ -213,7 +218,9 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         checkPhoneApp()
         requestConfiguration()
         syncPendingTurns()
+        quickVisible = true
         quickRecording.sync()
+        if (quickRecording.isActive || page == 3) showPage(3)
     }
 
     private fun requestConfiguration() {
@@ -368,6 +375,9 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     }
 
     override fun onStop() {
+        quickVisible = false
+        handler.removeCallbacks(quickTicker)
+        cancelQuickLaunch()
         Wearable.getDataClient(this).removeListener(this)
         Wearable.getMessageClient(this).removeListener(this)
         if (recording) cancelRecording()
@@ -394,7 +404,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         when (page) {
-            3 -> showPage(1)
+            3 -> showPage(quickOrigin)
             1 -> showPage(0)
             else -> super.onBackPressed()
         }
@@ -1044,7 +1054,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         if (settingsTapConsumed) return true
         if (page != 0) {
             if (event.actionMasked == MotionEvent.ACTION_MOVE &&
-                !(page == 3 && quickRecording.isRecording) &&
+
                 WatchSettingsGesture.shouldReturnToChat(
                     (event.rawX - pressStartX) / resources.displayMetrics.density,
                     (event.rawY - pressStartY) / resources.displayMetrics.density,
@@ -1053,7 +1063,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
                 super.dispatchTouchEvent(cancel)
                 cancel.recycle()
                 consumeDoubleTap = true
-                showPage(if (page == 3) 1 else 0)
+                showPage(if (page == 3) quickOrigin else 0)
                 return true
             }
             return super.dispatchTouchEvent(event)
@@ -1090,6 +1100,8 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         pendingSettingsTap?.recycle()
         pendingSettingsTap = null
         if (index != 0 && recording) cancelRecording()
+        if (index == 3 && page != 3) quickOrigin = page
+        if (index != 3) cancelQuickLaunch()
         page = index
         showingGuide = index == 0 && !watchSettings.getBoolean("gestureGuideSeen", false)
         pages.getChildAt(0).visibility = if (index == 0 && !showingGuide) View.VISIBLE else View.GONE
@@ -1105,6 +1117,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     private fun toggleQuickRecording() {
         if (quickRecording.isRecording) {
             quickRecording.pause()
+            quickAction.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             refreshQuickRecording()
             return
         }
@@ -1116,7 +1129,30 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 11)
             return
         }
+        if (launchingQuick) return
+        if (quickRecording.isActive) return beginQuick()
+        launchingQuick = true
+        quickAction.animate().scaleX(4.5f).scaleY(4.5f).alpha(0f).setDuration(480).withEndAction {
+            if (!launchingQuick) return@withEndAction
+            cancelQuickLaunch()
+            if (page == 3 && !isFinishing) beginQuick()
+        }.start()
+    }
+
+    private fun cancelQuickLaunch() {
+        if (!launchingQuick) return
+        launchingQuick = false
+        quickAction.animate().cancel()
+        quickAction.scaleX = 1f
+        quickAction.scaleY = 1f
+        quickAction.alpha = 1f
+    }
+
+    private fun beginQuick() {
         quickRecording.startOrResume()
+        if (quickRecording.isRecording) {
+            quickAction.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        }
         refreshQuickRecording()
     }
 
@@ -1124,29 +1160,58 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         if (!::quickTimer.isInitialized || !::quickRecording.isInitialized) return
         val secs = quickRecording.elapsedSeconds()
         quickTimer.text = String.format("%02d:%02d", secs / 60, secs % 60)
-        val pending = quickRecording.pendingPartCount()
+        val pending = if (quickRecording.isActive) 0 else quickRecording.pendingPartCount()
         val active = quickRecording.state
         quickStatus.text = when {
             quickRecording.storageError -> watchText("麦克风或存储空间不可用")
             quickRecording.isRecording -> watchText("正在录音")
             active?.phase == WatchQuickRecordingState.Phase.INTERRUPTED -> watchText("录音中断")
             active != null -> watchText("已暂停")
+            quickRecording.discarded -> watchText("不足 5 秒，未保存")
+            quickRecording.saved -> "✓ " + watchText(if (pending > 0) "已保存，待同步" else "音频已同步")
             pending > 0 -> String.format(watchText("待同步 %d 段"), pending)
-            else -> watchText("随手录音可随时分段记录，重连后自动同步到手机。")
+            else -> watchText("随手录音")
         }
         val actionKey = when {
             quickRecording.isRecording -> "暂停"
             active != null -> "继续"
             else -> "开始录音"
         }
-        quickAction.text = watchText(actionKey)
+        val live = quickRecording.isRecording
+        quickTimer.visibility = if (active == null) View.GONE else View.VISIBLE
+        quickWave.visibility = quickTimer.visibility
+        quickWave.invalidate()
+        quickFinish.contentDescription = watchText("按住结束")
+        quickHint.text = watchText(when {
+            active == null -> "开始录音"
+            secs < 5 -> "不足 5 秒不保存"
+            else -> "按住结束"
+        })
+        quickAction.contentDescription = watchText(actionKey)
+        val side = ((if (active == null) 64 else 48) * resources.displayMetrics.density).toInt()
+        if (quickAction.layoutParams.width != side) {
+            quickAction.layoutParams = quickAction.layoutParams.apply { width = side; height = side }
+        }
+        quickStatus.setTextColor(when {
+            quickRecording.storageError -> Color.rgb(255, 175, 65)
+            live -> quickRed
+            active != null -> Color.rgb(255, 175, 65)
+            quickRecording.saved -> Color.rgb(52, 199, 89)
+            else -> primaryColor
+        })
+        quickAction.text = when {
+            live -> "Ⅱ"
+            active == null -> ""
+            else -> "▶"
+        }
         quickAction.background = GradientDrawable().apply {
-            cornerRadius = 40f
-            setColor(if (quickRecording.isRecording) Color.rgb(218, 56, 50) else Color.rgb(24, 126, 240))
+            shape = GradientDrawable.OVAL
+            setColor(if (live) Color.DKGRAY else if (active == null) quickRed else Color.rgb(35,177,88))
+            if (active == null) setStroke((2 * resources.displayMetrics.density).toInt(), Color.WHITE)
         }
         quickFinish.visibility = if (active != null) View.VISIBLE else View.GONE
         handler.removeCallbacks(quickTicker)
-        if (quickRecording.isRecording && page == 3) {
+        if (quickVisible && quickRecording.isRecording && page == 3) {
             handler.postDelayed(quickTicker, 1_000)
         }
     }
@@ -1255,6 +1320,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
             }
 
             override fun onDoubleTap(event: MotionEvent): Boolean {
+                if (page == 3) return false
                 consumeDoubleTap = true
                 showPage(if (page == 0) 1 else 0)
                 // Prevent the second tap from also activating a control below it.
@@ -1291,6 +1357,10 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         }
         status = label("", 12f, secondaryColor, hideWhenEmpty = true, suppressWhileProcessing = true)
         status.setPadding(0, 0, 0, 8)
+        content.addView(uiLabel("随手录音", 14f, quickRed, true).apply {
+            minHeight = (48 * resources.displayMetrics.density).toInt()
+            setOnClickListener { showPage(3) }
+        })
         content.addView(status)
         transcript = label("", 12f, mutedColor, hideWhenEmpty = true).apply {
             gravity = Gravity.START
@@ -1453,41 +1523,122 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
                 }
             })
         })
+        val dp = resources.displayMetrics.density
         val quickScroll = ScrollView(this).apply {
             visibility = View.GONE
+            isFillViewport = true
             setBackgroundColor(backgroundColor)
         }
         val quickPage = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(backgroundColor)
-            val density = resources.displayMetrics.density
-            setPadding((24 * density).toInt(), (26 * density).toInt(), (24 * density).toInt(), (36 * density).toInt())
+            gravity = Gravity.CENTER
+            val edge = (14 * dp).toInt()
+            setPadding(edge, edge, edge, edge)
+            clipChildren = false
         }
-        quickPage.addView(uiLabel("随手录音", 17f, primaryColor, true))
-        quickTimer = label("00:00", 28f, primaryColor, bold = true).apply {
-            setPadding(0, 10, 0, 6)
+        quickStatus = label("", 12f, primaryColor, true)
+        quickPage.addView(quickStatus)
+        quickTimer = label("00:00", 26f, primaryColor, true).apply {
+            typeface = Typeface.MONOSPACE
         }
         quickPage.addView(quickTimer)
-        quickStatus = label("", 12f, secondaryColor).apply {
-            setPadding(0, 0, 0, 14)
+        quickWave = object : View(this) {
+            val levels = FloatArray(29)
+            val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = quickRed
+                strokeCap = android.graphics.Paint.Cap.ROUND
+                strokeWidth = 2 * dp
+            }
+            var sampledAt = 0L
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val live = quickRecording.isRecording
+                val now = SystemClock.elapsedRealtime()
+                if (live && now - sampledAt >= 70) {
+                    levels.copyInto(levels, startIndex = 1)
+                    levels[levels.lastIndex] = quickRecording.level
+                    sampledAt = now
+                }
+                if (!live) levels.fill(0f)
+                pen.color = if (live) quickRed else Color.GRAY
+                for ((i, value) in levels.withIndex()) {
+                    val x = width * (i + 0.5f) / levels.size
+                    val y = height * 0.5f
+                    val h = maxOf(0.5f, value * (y - dp))
+                    canvas.drawLine(x, y - h, x, y + h, pen)
+                }
+                if (live && quickVisible && isShown) postInvalidateDelayed(80)
+            }
         }
-        quickPage.addView(quickStatus)
-        quickAction = label(watchText("开始录音"), 14f, Color.WHITE, bold = true).apply {
-            setPadding(24, 14, 24, 14)
+        quickPage.addView(quickWave, (112 * dp).toInt(), (18 * dp).toInt())
+        val controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            clipChildren = false
+        }
+        val size = (48 * dp).toInt()
+        quickAction = object : TextView(this) {
+            private val halo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 2 * dp
+                color = quickRed
+            }
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                if (!quickVisible || !isShown || quickRecording.isActive || launchingQuick ||
+                    (Build.VERSION.SDK_INT >= 26 && !android.animation.ValueAnimator.areAnimatorsEnabled())) return
+                val t = SystemClock.uptimeMillis() % 2200 / 2200f
+                halo.alpha = (120 * (1 - t)).toInt()
+                canvas.drawCircle(width / 2f, height / 2f, width / 2f + t * 7 * dp, halo)
+                postInvalidateDelayed(65)
+            }
+        }.apply {
+            gravity = Gravity.CENTER
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
             setOnClickListener { toggleQuickRecording() }
         }
-        quickPage.addView(quickAction)
-        quickFinish = uiLabel("结束保存", 13f, accentColor, true).apply {
-            visibility = View.GONE
-            setPadding(0, 14, 0, 6)
-            setOnClickListener { quickRecording.finish() }
+        controls.addView(quickAction, size, size)
+        quickFinish = object : TextView(this) {
+            private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 2 * dp
+                color = Color.WHITE
+                strokeCap = android.graphics.Paint.Cap.ROUND
+            }
+            private var began = 0L
+            override fun setPressed(pressed: Boolean) {
+                if (pressed && !isPressed) began = SystemClock.uptimeMillis()
+                super.setPressed(pressed)
+                invalidate()
+            }
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                if (!isPressed) return
+                val duration = android.view.ViewConfiguration.getLongPressTimeout().coerceAtLeast(1)
+                val progress = ((SystemClock.uptimeMillis() - began).toFloat() / duration).coerceAtMost(1f)
+                canvas.drawArc(dp, dp, width - dp, height - dp, -90f, progress * 360f, false, ring)
+                if (progress < 1f) postInvalidateOnAnimation()
+            }
+        }.apply {
+            text = "■"
+            gravity = Gravity.CENTER
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(quickRed)
+            }
+            contentDescription = watchText("按住结束")
+            setOnLongClickListener {
+                quickRecording.finish()
+                refreshQuickRecording()
+                true
+            }
         }
-        quickPage.addView(quickFinish)
-        quickPage.addView(uiLabel("返回", 13f, secondaryColor, true).apply {
-            setPadding(0, 12, 0, 6)
-            setOnClickListener { showPage(1) }
-        })
+        controls.addView(quickFinish, LinearLayout.LayoutParams(size, size).apply { leftMargin = (16 * dp).toInt() })
+        quickPage.addView(controls)
+        quickHint = label("", 11f, secondaryColor).apply { setPadding(0, (4 * dp).toInt(), 0, 0) }
+        quickPage.addView(quickHint)
         quickScroll.addView(quickPage)
         pages.addView(historyScroll)
         pages.addView(settingsScroll)

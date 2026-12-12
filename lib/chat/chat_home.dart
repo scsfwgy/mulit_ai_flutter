@@ -7,6 +7,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart' as files;
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -381,6 +382,12 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     });
     unawaited(
       _load().then((_) async {
+        if (kDebugMode &&
+            const bool.fromEnvironment('AILINK_RECORDINGS') &&
+            supportsSenseVoice &&
+            mounted) {
+          unawaited(_openQuickRecordings(context));
+        }
         await _recoverAttachments();
         if (supportsIncomingShare && mounted) {
           _shareTimer = Timer.periodic(const Duration(seconds: 2), (_) {

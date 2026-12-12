@@ -205,7 +205,8 @@ void main() {
       });
 
       for (final duration in [4999, 5000]) {
-        expect(await recorder.start(library), isTrue);
+        bool? discarded;
+        expect(await recorder.start(library, onFinish: (value) => discarded = value), isTrue);
         final id = recorder.activeId!;
         now = now.add(const Duration(seconds: 2));
         await recorder.pause(library);
@@ -216,6 +217,7 @@ void main() {
         final savedId = await recorder.finish(library);
         expect(recorder.isActive, isFalse);
         final saved = duration == 5000;
+        expect(discarded, !saved);
         expect(savedId, saved ? id : null);
         expect(await Directory('${root.path}/$id').exists(), saved);
         expect(library.byId(id)?.durationMs, saved ? duration : null);
@@ -396,9 +398,9 @@ void main() {
       await tester.tap(find.text('Open recordings'));
       await tester.pumpAndSettle();
       expect(find.byIcon(CupertinoIcons.mic_fill), findsOneWidget);
-      expect(find.text(T('i18n.quick_phone_record_start')), findsOneWidget);
+      expect(find.text(T('i18n.rec_start')), findsOneWidget);
 
-      await tester.tap(find.text(T('i18n.quick_phone_record_start')));
+      await tester.tap(find.text(T('i18n.rec_start')));
       await _pumpUntil(
         tester,
         () => recorder.isActive && library.recordings.isNotEmpty,
@@ -414,6 +416,9 @@ void main() {
       );
       expect(find.text(T('i18n.quick_phone_record_pause')), findsOneWidget);
       expect(find.text(T('i18n.quick_phone_record_finish')), findsOneWidget);
+      await tester.tap(find.text(T('i18n.rec_marks')));
+      await _pumpUntil(tester, () => library.recordings.single.notes.marks.isNotEmpty);
+      expect(library.recordings.single.notes.marks.length, 1);
 
       final download = AppTasks.instance.start(AppTaskKind.modelDownload);
       final analysis = AppTasks.instance.start(AppTaskKind.audioAnalysis);
@@ -425,7 +430,7 @@ void main() {
       expect(find.textContaining('正在处理 2 项任务'), findsOneWidget);
       expect(find.text(T('i18n.quick_phone_record_pause')), findsOneWidget);
       expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
-      await tester.tap(find.byIcon(CupertinoIcons.back));
+      await tester.tap(find.byIcon(CupertinoIcons.chevron_down).last);
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(CupertinoIcons.back));
       await tester.pumpAndSettle();
@@ -435,12 +440,11 @@ void main() {
         find.textContaining(T('i18n.quick_phone_recording_active')),
         findsOneWidget,
       );
-      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')));
+      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')).first);
       await tester.pumpAndSettle();
       expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
-      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(CupertinoIcons.back));
+      expect(find.text(T('i18n.rec_marks')), findsOneWidget);
+      await tester.tap(find.byIcon(CupertinoIcons.chevron_down).last);
       await tester.pumpAndSettle();
       expect(find.text('Open recordings'), findsOneWidget);
 
@@ -603,7 +607,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text(T('i18n.quick_phone_record_start')));
+      await tester.tap(find.text(T('i18n.rec_start')));
       await _pumpUntil(
         tester,
         () => recorder.isActive && library.recordings.isNotEmpty,
@@ -614,8 +618,9 @@ void main() {
       // Open action sheet above detail, then tap the header bar to pop back.
       await tester.tap(find.byTooltip(T('i18n.quick_more_actions')));
       await tester.pumpAndSettle();
-      expect(find.text(T('i18n.quick_recording_delete')), findsOneWidget);
-      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')));
+      expect(find.text(T('i18n.rename')), findsOneWidget);
+      expect(find.text(T('i18n.quick_recording_delete')), findsNothing);
+      await tester.tap(find.textContaining(T('i18n.quick_phone_recording_active')).first);
       await tester.pumpAndSettle();
       expect(find.text(T('i18n.quick_recording_delete')), findsNothing);
       expect(find.byType(QuickRecordingDetailScreen), findsOneWidget);
@@ -626,11 +631,9 @@ void main() {
       final finishButton = find.widgetWithText(
         CupertinoButton,
         T('i18n.quick_phone_record_finish'),
-      );
-      await _pumpUntil(
-        tester,
-        () => tester.widget<CupertinoButton>(finishButton).onPressed != null,
-      );
+      ).first;
+      await tester.pumpAndSettle();
+      expect(finishButton, findsOneWidget);
       expect(tester.widget<CupertinoButton>(finishButton).onPressed, isNotNull);
       await tester.tap(finishButton);
       await _pumpUntil(

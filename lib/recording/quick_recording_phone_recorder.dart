@@ -10,6 +10,7 @@ import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_timeline.dart';
 import 'package:path/path.dart' as p;
 import 'package:record/record.dart';
+import 'package:mulit_ai_flutter/recording/recording_media.dart';
 import 'package:uuid/uuid.dart';
 
 abstract class QuickRecordingClipBackend {
@@ -91,7 +92,27 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   AppTask? _task;
   bool _taskActionBusy = false;
   String? _lastDiscardedId;
+  ValueChanged<bool>? _onFinish;
 
+  Stream<double> get levels async* {
+    final backend = _backend;
+    if (backend is! RecordClipBackend) return;
+    while (isRecording) {
+      try {
+        final db = (await backend._recorder.getAmplitude()).current;
+        yield db.isFinite ? ((db + 60) / 60).clamp(0.0, 1.0) : 0.0;
+      } on Exception {
+        yield 0.0;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 75));
+    }
+  }
+
+  void focus(String id, bool visible) {
+    if (id == activeId) _task?.focused = visible;
+  }
+
+  List<AppTaskAction> get controls => _task?.actions ?? const [];
   PhoneQuickRecordingPhase get phase => _phase;
   bool get isActive => _phase != PhoneQuickRecordingPhase.idle;
   bool get isRecording => _phase == PhoneQuickRecordingPhase.recording;
@@ -135,6 +156,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
   Future<bool> start(
     QuickRecordingLibrary library, {
     ValueChanged<String>? onOpen,
+    ValueChanged<bool>? onFinish,
   }) => _enqueue(() async {
     _library = library;
     _error = null;
@@ -167,6 +189,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
       _publish();
       return false;
     }
+    _onFinish = onFinish;
     _task = AppTasks.instance.start(
       AppTaskKind.phoneRecording,
       onOpen: onOpen == null ? null : () => onOpen(id),
@@ -196,6 +219,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
         ),
       ],
     );
+    _task?.meter = () => levels;
     _startTicker();
     _publish();
     await _library?.refresh();
@@ -298,7 +322,10 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
       }
       _publish();
     }
+    final done = _onFinish;
+    _onFinish = null;
     await _library?.refresh();
+    if (!sealFailed) done?.call(discard);
     return discard ? null : id;
   });
 
@@ -383,11 +410,22 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
       unawaited(
         _enqueue(() async {
           if (_phase != PhoneQuickRecordingPhase.recording) return;
-          await _sealCurrentClip(nextPhase: 'recording');
-          if (_phase == PhoneQuickRecordingPhase.recording) {
+          try {
+            await _sealCurrentClip(nextPhase: 'recording');
             await _startNextClip();
-            _publish();
+          } on Exception {
+            _clipStartedAtMs = null;
+            _stopTimers();
+            _phase = PhoneQuickRecordingPhase.paused;
+            _error = T('i18n.audio_capture_failed_try_again');
+            _revision++;
+            try {
+              await _writeState('paused');
+            } on FileSystemException {
+              /* Keep the last sealed clips. */
+            }
           }
+          _publish();
           await _library?.refresh();
         }),
       );
@@ -468,7 +506,18 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
     await temp.rename(file.path);
   }
 
+  PhoneQuickRecordingPhase _publishedPhase = PhoneQuickRecordingPhase.idle;
   void _publish() {
+    if (_publishedPhase != _phase) {
+      _publishedPhase = _phase;
+      unawaited(
+        RecordingMedia.capture(
+          label: _task?.label,
+          position: elapsedMs,
+          paused: isPaused ? formatRecordingDuration(elapsedMs) : null,
+        ),
+      );
+    }
     _task?.update(status: () => _error ?? formatRecordingDuration(elapsedMs));
     notifyListeners();
   }
@@ -518,6 +567,7 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (isActive) unawaited(RecordingMedia.capture());
     _task?.finish();
     _task = null;
     _stopTimers();

@@ -5,8 +5,9 @@
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_AD_ID" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION" tools:node="remove" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Watch workers use ordinary jobs; exclude WorkManager's foreground support. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
+    <!-- Only user-initiated audio playback uses a foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
@@ -51,6 +52,7 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <service android:name=".RecordingPlaybackService" android:foregroundServiceType="mediaPlayback" android:exported="false" android:stopWithTask="true" />
         <service android:name="androidx.work.impl.foreground.SystemForegroundService" tools:node="remove" />
         <service
             android:name=".WatchRequestListener"
