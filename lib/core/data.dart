@@ -766,6 +766,18 @@ class ChatStore {
   );
   Database? _database;
 
+  // Darwin reports errSecInteractionNotAllowed in FlutterError.details.
+  // Never rely on the localized message or treat a locked key as missing.
+  static bool isKeychainLocked(Object error) =>
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      error is PlatformException &&
+      (error.code == '-25308' ||
+          error.details == -25308 ||
+          error.details == '-25308');
+
+  Stream<bool>? get protectedDataChanges =>
+      _secrets.onCupertinoProtectedDataAvailabilityChanged;
+
   Future<T> _withSecureStorage<T>(Future<T> Function() operation) async {
     try {
       return await operation();

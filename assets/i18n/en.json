@@ -292,6 +292,7 @@
   "i18n.light": "Light",
   "i18n.loading": "Loading",
   "i18n.local_data": "Local data",
+  "i18n.speech_access_failed": "Unable to read speech settings. Please try again later.",
   "i18n.local_data_open_failed": "Could not open local data: {0}",
   "i18n.memory": "Cross-chat memory",
   "i18n.memory_chat_toggle": "Use global memory in this chat",

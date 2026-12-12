@@ -260,6 +260,10 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       ? 'zh-TW'
       : 'zh-CN';
   bool _canSpeak = false;
+  int _speechCheckRevision = 0;
+  bool _speechCheckPending = false;
+  Timer? _speechRetryTimer;
+  StreamSubscription<bool>? _protectedDataChanges;
   int? _speechMessageId;
   SpeechPlaybackState _speechState = SpeechPlaybackState.idle;
   bool get _playing => _speechState != SpeechPlaybackState.idle;
@@ -561,6 +565,8 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
   void dispose() {
     unawaited(_agentUpdates?.cancel());
     _shareTimer?.cancel();
+    _speechRetryTimer?.cancel();
+    unawaited(_protectedDataChanges?.cancel());
     if (supportsIncomingShare) IncomingShare.channel.setMethodCallHandler(null);
     _revealTimer?.cancel();
     _input.removeListener(_draftChanged);
@@ -620,6 +626,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
       (_agentRunner ?? AgentRunner.active)?.pause();
     }
     if (state == AppLifecycleState.resumed) {
+      _retrySpeechCheck();
       _deferredShares.clear();
       _sharePending = true;
       unawaited(_receiveShare());
@@ -717,6 +724,61 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     }
   }
 
+  void _retrySpeechCheck() {
+    if (!mounted || !_speechCheckPending) return;
+    unawaited(_refreshSpeechAvailability(retry: true));
+  }
+
+  // A locked Keychain must not prevent SQLite history and drafts from loading.
+  // Recheck only the current speech selection, never replay a chat request.
+  Future<void> _refreshSpeechAvailability({bool retry = false}) async {
+    if (!mounted) return;
+    final revision = ++_speechCheckRevision;
+    _speechRetryTimer?.cancel();
+    _speechCheckPending = false;
+    final store = ChatStore.instance;
+    try {
+      final ttsId = await selectedVoiceId(store, 'voice_tts_id');
+      final speechService = (await store.voiceProviders())
+          .where((service) => service.id == ttsId)
+          .firstOrNull;
+      final canSpeak =
+          (supportsSystemVoice && ttsId == systemVoiceId) ||
+          speechService != null &&
+              !StorefrontPolicy.instance.blocks(
+                speechService.baseUrl,
+                model: speechService.ttsModel,
+              ) &&
+              speechService.ttsModel.trim().isNotEmpty &&
+              speechService.voice.trim().isNotEmpty &&
+              (await store.voiceApiKey(speechService))?.trim().isNotEmpty ==
+                  true;
+      if (!mounted || revision != _speechCheckRevision) return;
+      if (_canSpeak != canSpeak) setState(() => _canSpeak = canSpeak);
+    } catch (error) {
+      if (!mounted || revision != _speechCheckRevision) return;
+      final locked = ChatStore.isKeychainLocked(error);
+      if (!locked && !retry) rethrow;
+      if (_canSpeak) setState(() => _canSpeak = false);
+      if (!locked) {
+        _notify('i18n.speech_access_failed');
+        return;
+      }
+      _speechCheckPending = true;
+      _protectedDataChanges ??= store.protectedDataChanges?.listen((available) {
+        if (available) _retrySpeechCheck();
+      });
+      // The unlock notification may have arrived while the read was in flight.
+      if (!retry &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _speechRetryTimer = Timer(
+          const Duration(milliseconds: 500),
+          _retrySpeechCheck,
+        );
+      }
+    }
+  }
+
   Future<void> _load() async {
     final initialLoad = _loading;
     final previousDraftKey = _draftKey;
@@ -754,21 +816,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
           .toList();
       final store = ChatStore.instance;
       final searchEnabled = await store.setting('search_enabled') == '1';
-      final ttsId = await selectedVoiceId(store, 'voice_tts_id');
-      final speechService = (await store.voiceProviders())
-          .where((service) => service.id == ttsId)
-          .firstOrNull;
-      final canSpeak =
-          (supportsSystemVoice && ttsId == systemVoiceId) ||
-          speechService != null &&
-              !StorefrontPolicy.instance.blocks(
-                speechService.baseUrl,
-                model: speechService.ttsModel,
-              ) &&
-              speechService.ttsModel.trim().isNotEmpty &&
-              speechService.voice.trim().isNotEmpty &&
-              (await store.voiceApiKey(speechService))?.trim().isNotEmpty ==
-                  true;
+      await _refreshSpeechAvailability();
       final topics = await ChatStore.instance.topics();
       final projects = await ChatStore.instance.projects();
       final savedSelection = _loading
@@ -797,7 +845,6 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
             .map((p) => p.id)
             .toSet();
         _searchEnabled = searchEnabled;
-        _canSpeak = canSpeak;
         _agentTasks = agentTasks;
         _watchProcessing = watchProcessing;
         _topics = topics;

@@ -292,6 +292,7 @@
   "i18n.light": "白天",
   "i18n.loading": "加载中",
   "i18n.local_data": "本地数据管理",
+  "i18n.speech_access_failed": "暂时无法读取朗读服务配置，请稍后重试。",
   "i18n.local_data_open_failed": "无法打开本地数据：{0}",
   "i18n.memory": "跨会话记忆",
   "i18n.memory_chat_toggle": "此对话使用全局记忆",
