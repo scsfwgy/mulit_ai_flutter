@@ -3,7 +3,6 @@ import Combine
 import Foundation
 import WatchConnectivity
 import WidgetKit
-import WatchKit
 
 /// One capture tap feeds consecutive files, so rotating files keeps the microphone open.
 private final class QuickRecordingWriter {
@@ -213,7 +212,7 @@ final class WatchQuickRecording: ObservableObject {
   }
 
   func toggle() {
-    if isRecording { pause(); WKInterfaceDevice.current().play(.click); return }
+    if isRecording { pause(); return }
     guard !ownsMicrophone else { return }
     outcome = nil
     finishedID = nil
@@ -309,7 +308,6 @@ final class WatchQuickRecording: ObservableObject {
       self.writer = writer
       engine = capture
       startedAt = Date()
-      WKInterfaceDevice.current().play(.start)
       objectWillChange.send()
     } catch {
       try? audio.setActive(false, options: .notifyOthersOnDeactivation)
@@ -355,7 +353,6 @@ final class WatchQuickRecording: ObservableObject {
       }
       outcome = state.isBelowSyncMinimum ? .discarded :
         (parts(in: QuickRecordingWire.directory(state.id)).isEmpty ? .received : .pending)
-      WKInterfaceDevice.current().play(state.isBelowSyncMinimum ? .notification : .success)
       self.state = nil
       elapsedBeforeStart = 0
       storageError = false

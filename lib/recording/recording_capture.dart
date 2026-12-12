@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_phone_recorder.dart';
@@ -80,8 +81,16 @@ class _RecordingCaptureState extends State<RecordingCapture> {
               if (!compact) const SizedBox(height: 28),
               Text(
                 live
-                    ? T('i18n.quick_phone_recording_active')
-                    : T('i18n.quick_phone_recording_paused'),
+                    ? T(
+                        isDesktopApp
+                            ? 'i18n.quick_desktop_recording_active'
+                            : 'i18n.quick_phone_recording_active',
+                      )
+                    : T(
+                        isDesktopApp
+                            ? 'i18n.quick_desktop_recording_paused'
+                            : 'i18n.quick_phone_recording_paused',
+                      ),
                 style: TextStyle(
                   color: live
                       ? IosColors.destructive

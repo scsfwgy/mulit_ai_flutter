@@ -33,13 +33,6 @@ struct WatchContentView: View {
       else if !guideSeen { introduction }
     }
     .safeAreaInset(edge: .top, spacing: 4) {
-      if page == 0 && guideSeen && !session.recording && !session.busy &&
-          (session.quickRecording.state != nil || (session.turns.isEmpty && session.answer.isEmpty && session.transcript.isEmpty)) {
-        Button { quickOrigin = 0; page = 2 } label: {
-          Label(label("随手录音", "Quick Recording"), systemImage: "record.circle.fill")
-            .font(.caption).foregroundStyle(.red).frame(minHeight: 32)
-        }.buttonStyle(.plain)
-      }
       if page == 0 && guideSeen && (session.processingLabel != nil || session.loadingAudio || session.playing) {
         speechIndicator.frame(height: 26).allowsHitTesting(false)
       }
@@ -90,6 +83,7 @@ struct WatchContentView: View {
     }
     .onChange(of: page) { _, value in
       if value != 0 { session.cancelRecording() }
+      session.setQuickRecordingVisible(value == 2)
       if value != 2 { session.quickRecording.cancelPendingStart() }
     }
     .sheet(isPresented: $choosingSystemVoice) { systemVoiceSheet }

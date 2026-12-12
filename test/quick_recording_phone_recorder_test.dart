@@ -398,9 +398,9 @@ void main() {
       await tester.tap(find.text('Open recordings'));
       await tester.pumpAndSettle();
       expect(find.byIcon(CupertinoIcons.mic_fill), findsOneWidget);
-      expect(find.text(T('i18n.rec_start')), findsOneWidget);
+      expect(find.byTooltip(T('i18n.rec_start')), findsOneWidget);
 
-      await tester.tap(find.text(T('i18n.rec_start')));
+      await tester.tap(find.byTooltip(T('i18n.rec_start')));
       await _pumpUntil(
         tester,
         () => recorder.isActive && library.recordings.isNotEmpty,
@@ -607,7 +607,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text(T('i18n.rec_start')));
+      await tester.tap(find.byTooltip(T('i18n.rec_start')));
       await _pumpUntil(
         tester,
         () => recorder.isActive && library.recordings.isNotEmpty,

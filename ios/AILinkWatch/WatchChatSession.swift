@@ -617,8 +617,18 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
     } catch { failRequest(error) }
   }
 
+  private var quickRecordingVisible = false
+  private var canPlayReply: Bool {
+    !quickRecordingVisible && quickRecording.state == nil && !quickRecording.ownsMicrophone
+  }
+
+  func setQuickRecordingVisible(_ visible: Bool) {
+    quickRecordingVisible = visible
+    if visible { stopPlayback() }
+  }
+
   private func startSpeech(_ result: String, config: WatchNetworkConfiguration) {
-    guard !quickRecording.ownsMicrophone else { return }
+    guard canPlayReply else { return }
     stopPlayback()
     if config.systemTts == true {
       let text = WatchMarkdownDocument(result).blocks.map { String($0.text.characters) }.joined(separator: "\n")
@@ -807,7 +817,7 @@ final class WatchChatSession: NSObject, ObservableObject, WCSessionDelegate, AVA
   }
 
   private func playAudio(at url: URL) {
-    guard speak && !recording && !quickRecording.ownsMicrophone else {
+    guard speak && !recording && canPlayReply else {
       try? FileManager.default.removeItem(at: url); return
     }
     stopPlayback()

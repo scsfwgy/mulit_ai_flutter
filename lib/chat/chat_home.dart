@@ -1084,7 +1084,10 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     await _openSettings();
   }
 
-  Future<void> _openQuickRecordings(BuildContext origin) async {
+  Future<void> _openQuickRecordings(
+    BuildContext origin, {
+    bool resetToChat = false,
+  }) async {
     if (!mounted || !origin.mounted) return;
     _closeTopics();
     await _pushRoute<void>(
@@ -1092,6 +1095,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
         builder: (_) =>
             QuickRecordingsScreen(summaryAccess: _ensurePurchaseAccess),
       ),
+      resetToChat: resetToChat,
     );
   }
 
@@ -2673,7 +2677,7 @@ class _ChatHomeState extends State<ChatHome> with WidgetsBindingObserver {
     onNew: _newFromDrawer,
     onSettings: _settingsFromDrawer,
     onQuickRecordings: supportsSenseVoice
-        ? () => _openQuickRecordings(context)
+        ? () => _openQuickRecordings(context, resetToChat: true)
         : null,
     onChanged: _load,
   );

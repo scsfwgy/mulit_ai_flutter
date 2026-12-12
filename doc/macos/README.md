@@ -18,6 +18,7 @@ flutter run -d macos
 - 原生 File 菜单提供 New Conversation，应用菜单提供 Settings。
 - 原文复制保留 Markdown；格式化复制同时写入 macOS 剪贴板的 HTML 和纯文本。
 - 录音与播放复用现有云端语音服务，按住录音、松开发送和滑动行为与手机一致；不使用系统 ASR/TTS。
+- 支持随手录音与本地离线语音模型（SenseVoiceSmall、Qwen3-ASR 0.6B、说话人识别及内置 Silero VAD），支持本机分段录音、重点标记、波形回放、离线/云端转写、AI 总结与 M4A 导出；模型按需下载并在本机 `sherpa-onnx` 运行，不自动与手机/手表同步。
 - 摄像头扫码导入配置或填写密钥需要相机权限。
 
 macOS 不提供手机与手表配对入口，不接入 Firebase Analytics，也没有手机与电脑之间的配置或聊天自动同步。
@@ -28,7 +29,7 @@ macOS 不提供手机与手表配对入口，不接入 Firebase Analytics，也�
 
 应用标识为 `com.maxhall.ailink.macos`。聊天和配置存在本机 SQLite；API Key 在 macOS 登录 Keychain 保存，使用 `MacOsOptions(usesDataProtectionKeychain: false)`，不启用跨应用 Keychain Sharing。手机端安全存储选项不变。保存、删除密钥需使用同一选项。
 
-Debug/Profile 与 Release 均启用 App Sandbox、联网客户端、麦克风和摄像头权限。Debug/Profile 额外保留 Flutter 调试所需的 JIT 和网络服务权限。相机、麦克风只在用户使用对应功能时请求授权。权限拒绝不影响文本聊天。
+Debug/Profile 与 Release 均启用 App Sandbox、联网客户端、用户自选文件读写（用于保存导出音频/文件）、麦克风和摄像头权限。Debug/Profile 额外保留 Flutter 调试所需的 JIT 和网络服务权限。相机、麦克风只在用户使用对应功能时请求授权。权限拒绝不影响文本聊天。
 
 ## 验证
 

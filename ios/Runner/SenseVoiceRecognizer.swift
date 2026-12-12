@@ -1,7 +1,9 @@
 import AVFoundation
 import Foundation
 import SherpaOnnxC
+#if canImport(UIKit)
 import UIKit
+#endif
 
 final class SenseVoiceRecognizer {
   static let shared = SenseVoiceRecognizer()
@@ -43,6 +45,7 @@ final class SenseVoiceRecognizer {
   private var voiceDetector: OpaquePointer?
 
   private init() {
+    #if canImport(UIKit)
     NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
     ) { [weak self] _ in
@@ -59,6 +62,7 @@ final class SenseVoiceRecognizer {
         }
       }
     }
+    #endif
   }
 
   func unloadIfLoaded(_ model: Model) {

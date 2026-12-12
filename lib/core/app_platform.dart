@@ -20,6 +20,7 @@ bool get supportsSenseVoice =>
     const [
       TargetPlatform.android,
       TargetPlatform.iOS,
+      TargetPlatform.macOS,
     ].contains(defaultTargetPlatform);
 
 bool get supportsWatchCompanion =>

@@ -835,8 +835,10 @@ class QuickRecordingLibrary extends ChangeNotifier {
 
   void _observeAppLifecycle() {
     _lifecycle = AppLifecycleListener(
-      onStateChange: (state) =>
-          setForeground(state == AppLifecycleState.resumed),
+      onStateChange: (state) => setForeground(
+        state == AppLifecycleState.resumed ||
+            (isDesktopApp && state == AppLifecycleState.inactive),
+      ),
     );
   }
 

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/core/app_tasks.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
@@ -195,8 +196,12 @@ class QuickRecordingPhoneRecorder extends ChangeNotifier {
       onOpen: onOpen == null ? null : () => onOpen(id),
       label: () => T(
         isPaused
-            ? 'i18n.quick_phone_recording_paused'
-            : AppTaskKind.phoneRecording.labelKey,
+            ? (isDesktopApp
+                  ? 'i18n.quick_desktop_recording_paused'
+                  : 'i18n.quick_phone_recording_paused')
+            : (isDesktopApp
+                  ? 'i18n.quick_desktop_recording_active'
+                  : AppTaskKind.phoneRecording.labelKey),
       ),
       actions: () => [
         (

@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mulit_ai_flutter/core/app_platform.dart';
 import 'package:mulit_ai_flutter/i18n/strings.dart';
 import 'package:mulit_ai_flutter/chat/desktop_chat.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_library.dart';
+import 'package:mulit_ai_flutter/recording/quick_recording_phone_recorder.dart';
+import 'package:mulit_ai_flutter/recording/recording_capture.dart';
 import 'package:mulit_ai_flutter/ui/ios_style.dart';
 import 'package:mulit_ai_flutter/settings/settings_screen.dart';
 import 'package:mulit_ai_flutter/settings/memory_settings_screen.dart';
@@ -267,6 +270,47 @@ void main() {
 
   testWidgets('macOS keeps camera import', (tester) async {
     expect(supportsQrScan, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('supportsSenseVoice is enabled on macOS', (tester) async {
+    expect(supportsSenseVoice, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('supportsSenseVoice is disabled on Windows', (tester) async {
+    expect(supportsSenseVoice, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('supportsSenseVoice is disabled on Linux', (tester) async {
+    expect(supportsSenseVoice, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('macOS recording capture uses desktop copy', (tester) async {
+    final recorder = QuickRecordingPhoneRecorder();
+    addTearDown(recorder.dispose);
+    final item = QuickRecording(
+      id: '00000000-0000-4000-8000-000000000001',
+      createdAt: DateTime(2026, 12, 12, 18),
+      phase: QuickRecordingPhase.paused,
+      expectedCount: 0,
+      parts: const [],
+      fromPhone: true,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RecordingCapture(
+            recorder: recorder,
+            item: item,
+            mark: () {},
+          ),
+        ),
+      ),
+    );
+    expect(
+      find.text(T('i18n.quick_desktop_recording_paused')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('resizing between sidebar and drawer preserves chat state', (

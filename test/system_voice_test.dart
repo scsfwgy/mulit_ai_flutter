@@ -139,6 +139,11 @@ void main() {
     expect(await selectedPhoneAsrId(store), senseVoiceId);
 
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    expect(await selectedPhoneAsrId(store), senseVoiceId);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    expect(await selectedPhoneAsrId(store), cloud.id);
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     expect(await selectedPhoneAsrId(store), cloud.id);
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
   });
@@ -161,6 +166,11 @@ void main() {
     expect(await selectedPhoneAsrId(store), qwenVoiceId);
 
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    expect(await selectedPhoneAsrId(store), qwenVoiceId);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    expect(await selectedPhoneAsrId(store), cloud.id);
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     expect(await selectedPhoneAsrId(store), cloud.id);
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
 

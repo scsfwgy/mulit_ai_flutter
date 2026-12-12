@@ -182,9 +182,14 @@ actor OfflineSpeechModels {
   }
 
   private nonisolated static func location(_ pack: Pack) throws -> URL {
-    let support = try FileManager.default.url(
+    var support = try FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
     )
+    #if os(macOS)
+    if let bundleId = Bundle.main.bundleIdentifier {
+      support = support.appendingPathComponent(bundleId, isDirectory: true)
+    }
+    #endif
     return support.appendingPathComponent("OfflineSpeechModels", isDirectory: true)
       .appendingPathComponent(pack.rawValue + "-1", isDirectory: true)
   }

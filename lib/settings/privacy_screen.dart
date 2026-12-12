@@ -145,7 +145,11 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
               if (supportsSenseVoice)
                 _PrivacyRow(
                   title: T('i18n.quick_recordings'),
-                  detail: T('i18n.quick_recording_privacy'),
+                  detail: T(
+                    isDesktopApp
+                        ? 'i18n.quick_recording_privacy_desktop'
+                        : 'i18n.quick_recording_privacy',
+                  ),
                 ),
               if (supportsWatchCompanion)
                 _PrivacyRow(

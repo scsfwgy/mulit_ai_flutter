@@ -12,6 +12,8 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    OfflineVoiceBridge.shared.attach(messenger: flutterViewController.engine.binaryMessenger)
+    QuickRecordingInbox.shared.attach(flutterViewController.engine.binaryMessenger)
 
     title = "AI Link"
     minSize = NSSize(width: 600, height: 500)

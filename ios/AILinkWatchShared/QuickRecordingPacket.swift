@@ -8,8 +8,13 @@ enum QuickRecordingWire {
   static let maxPartBytes = 4 * 1024 * 1024
 
   static var root: URL {
-    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("quick_recordings", isDirectory: true)
+    var base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    #if os(macOS)
+    if let bundleId = Bundle.main.bundleIdentifier {
+      base = base.appendingPathComponent(bundleId, isDirectory: true)
+    }
+    #endif
+    return base.appendingPathComponent("quick_recordings", isDirectory: true)
   }
 
   static func directory(_ id: String) -> URL {

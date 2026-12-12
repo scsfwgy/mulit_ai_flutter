@@ -799,6 +799,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     }
 
     private fun startSpeech(id: String, speech: String, config: JSONObject) {
+        if (page == 3 || quickRecording.isActive) return
         stopPlayback()
         val generation = speechGeneration
         loadingAudio = true
@@ -955,6 +956,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
 
     private fun playAudio(bytes: ByteArray, format: String) {
         stopPlayback()
+        if (page == 3 || quickRecording.isActive || recording) return
         try {
             val file = File.createTempFile("watch_reply_", ".$format", cacheDir)
             file.writeBytes(bytes)
@@ -1100,7 +1102,10 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         pendingSettingsTap?.recycle()
         pendingSettingsTap = null
         if (index != 0 && recording) cancelRecording()
-        if (index == 3 && page != 3) quickOrigin = page
+        if (index == 3 && page != 3) {
+            quickOrigin = page
+            stopPlayback()
+        }
         if (index != 3) cancelQuickLaunch()
         page = index
         showingGuide = index == 0 && !watchSettings.getBoolean("gestureGuideSeen", false)
@@ -1117,7 +1122,6 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
     private fun toggleQuickRecording() {
         if (quickRecording.isRecording) {
             quickRecording.pause()
-            quickAction.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
             refreshQuickRecording()
             return
         }
@@ -1150,9 +1154,6 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
 
     private fun beginQuick() {
         quickRecording.startOrResume()
-        if (quickRecording.isRecording) {
-            quickAction.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-        }
         refreshQuickRecording()
     }
 
@@ -1357,10 +1358,6 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
         }
         status = label("", 12f, secondaryColor, hideWhenEmpty = true, suppressWhileProcessing = true)
         status.setPadding(0, 0, 0, 8)
-        content.addView(uiLabel("随手录音", 14f, quickRed, true).apply {
-            minHeight = (48 * resources.displayMetrics.density).toInt()
-            setOnClickListener { showPage(3) }
-        })
         content.addView(status)
         transcript = label("", 12f, mutedColor, hideWhenEmpty = true).apply {
             gravity = Gravity.START
@@ -1653,6 +1650,13 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
             visibility = View.GONE
         }
         pages.addView(recordingOverlay, FrameLayout.LayoutParams(-1, -1))
+        fun silenceClicks(view: View) {
+            view.isSoundEffectsEnabled = false
+            if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) silenceClicks(view.getChildAt(i))
+            }
+        }
+        silenceClicks(pages)
         setContentView(pages)
     }
 
