@@ -189,7 +189,7 @@ xcrun swiftc -swift-version 5 -parse-as-library \
 - 手机录音中可以下滑收起或点左上角收起，顶部任务条保留暂停、继续和结束操作。波形来自设备振幅，正文随片段识别结果更新。标记和回听位置均按录音时间计算，暂停期间不计时。
 - 标题、说话人别名、标记、文字修改和播放位置位于录音私有目录的 `notes.json` 和 `position.txt`。修改按模型版本、片段、时间和原文字摘要定位。原始文字保留，重新识别后只应用匹配的修改。列表标题取用户命名、已有总结首行或转写首句，不发起新请求。
 - 总结沿用模型、权限和范围确认。请求含所选文字、模板指令和重点片段标识，不附加标记备注。说话人改名和手工修改会体现在转写正文中。
-- iOS 16.2 及以上可在系统允许时显示 `RecordingLive` 实时活动，灵动岛需要支持的机型。扩展标识为主应用标识追加 `.recordinglive`，手动签名参考 `scripts/ios-signing.local.xcconfig.example`。录音详情播放期间注册锁屏控制，退出详情释放。系统界面仅使用通用标题、状态和时间。
+- iOS 16.2 及以上可在系统允许时显示 `RecordingLive` 实时活动，灵动岛需要支持的机型。扩展标识为主应用标识追加 `.recordinglive`。扩展默认独立自动签名，主应用和分享扩展可继续手动签名。如需手动签署实时活动扩展，请按 `scripts/ios-signing.local.xcconfig.example` 启用完整的 RecordingLive 配置。手动导出 App Store 包时还需在导出配置中为 `com.maxhall.ailink.recordinglive` 指定分发描述文件。录音详情播放期间注册锁屏控制，退出详情释放。系统界面仅使用通用标题、状态和时间。
 - Debug 验收可用 `--dart-define=AILINK_RECORDINGS=true` 打开手机录音列表。手表模拟器启动时设置 `SIMCTL_CHILD_AILINK_RECORDINGS=1` 可直达录音专页，两者均不自动录音。真机回归需检查屏幕锁定和音频中断、跨段回听与倍速、暂停计时、实时活动结束、低电量和断开配对后的恢复。
 
 ## 分享扩展与本机签名（2026-10-26）

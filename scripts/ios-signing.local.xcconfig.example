@@ -9,6 +9,9 @@ AILINK_PROFILE_Runner_Debug = MAIN_DEBUG_DEVELOPMENT_PROFILE
 AILINK_PROFILE_AILinkShare_Debug = SHARE_DEBUG_DEVELOPMENT_PROFILE
 AILINK_PROFILE_Runner_Profile = $(AILINK_PROFILE_Runner_Debug)
 AILINK_PROFILE_AILinkShare_Profile = $(AILINK_PROFILE_AILinkShare_Debug)
-AILINK_PROFILE_RecordingLive_Release = RECORDING_LIVE_RELEASE_PROFILE
-AILINK_PROFILE_RecordingLive_Debug = RECORDING_LIVE_DEBUG_PROFILE
-AILINK_PROFILE_RecordingLive_Profile = $(AILINK_PROFILE_RecordingLive_Debug)
+
+// Optional. Uncomment this entire block only for manual Live Activity signing.
+// AILINK_STYLE_RecordingLive = Manual
+// AILINK_PROFILE_RecordingLive_Release = RECORDING_LIVE_RELEASE_PROFILE
+// AILINK_PROFILE_RecordingLive_Debug = RECORDING_LIVE_DEBUG_PROFILE
+// AILINK_PROFILE_RecordingLive_Profile = $(AILINK_PROFILE_RecordingLive_Debug)

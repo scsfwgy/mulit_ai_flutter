@@ -1,4 +1,5 @@
 #include "../Flutter/Generated.xcconfig"
-AILINK_CODE_SIGN_STYLE = Automatic
+// Runner and Share can require manual App Group profiles independently.
+AILINK_STYLE_RecordingLive = Automatic
 #include? "../../localConfig/ios-signing.local.xcconfig"
 PRODUCT_NAME = RecordingLive
