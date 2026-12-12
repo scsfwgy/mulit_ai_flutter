@@ -1626,6 +1626,7 @@ class WatchActivity : Activity(), DataClient.OnDataChangedListener,
                 setColor(quickRed)
             }
             contentDescription = watchText("按住结束")
+            isHapticFeedbackEnabled = false
             setOnLongClickListener {
                 quickRecording.finish()
                 refreshQuickRecording()
